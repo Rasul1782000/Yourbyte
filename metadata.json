@@ -1,0 +1,6 @@
+{
+  "name": "YourByte",
+  "description": "High-speed virtual drive and download staging engine with lock-free RAM ring buffer, zstd NVMe vault, and asynchronous USB/S3 sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

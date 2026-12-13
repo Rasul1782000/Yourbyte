@@ -1,0 +1,106 @@
+name: YourByte CI & Security Audit
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main]
+  schedule:
+    # Weekly vulnerability scan on RustSec & npm advisories
+    - cron: '0 6 * * 1'
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  rust-backend-security-and-tests:
+    name: Rust Backend (Tests, Clippy, Audit, Deny)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install native FUSE/dev headers
+        run: sudo apt-get update && sudo apt-get install -y libfuse3-dev pkg-config
+
+      - name: Install Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo registry & build target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: backend
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Run Clippy security & quality lints
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Run Rust unit, integration & security tests
+        run: cargo test --workspace --locked
+
+      - name: Install cargo-audit & cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: Audit Rust dependencies for CVEs (RustSec)
+        run: cargo audit
+
+      - name: Enforce license, source & crate ban policies
+        run: cargo deny check advisories licenses bans sources
+
+  frontend-astro-react:
+    name: Astro + React Frontend (Check, Build, Audit)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install frontend dependencies
+        run: npm ci --no-audit || npm install --no-audit
+
+      - name: Run npm dependency vulnerability audit
+        run: npm audit --audit-level=high
+
+      - name: Run frontend security & dependency tests
+        run: npm run test:deps
+
+      - name: Typecheck & build Astro + React bundle
+        run: npm run build
+
+  root-preview-and-policy-tests:
+    name: Web Engine & Policy Test Suite
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install root dependencies
+        run: npm ci --no-audit || npm install --no-audit
+
+      - name: Run TypeScript lint
+        run: npm run lint
+
+      - name: Run Dependency & Security Policy Tests
+        run: npm run test:deps
+
+      - name: Build production web engine
+        run: npm run build

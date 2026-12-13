@@ -1,0 +1,17 @@
+[package]
+name = "yourbyte-vfs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+yourbyte-core = { path = "../yourbyte-core" }
+tokio.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+winfsp = "0.12"
+
+[target.'cfg(unix)'.dependencies]
+fuser = "0.15"
