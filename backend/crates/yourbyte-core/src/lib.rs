@@ -7,6 +7,7 @@
 //! - Routing (`routing`): Extension-based folder placement for browser downloads
 
 pub mod cache;
+pub mod drives;
 pub mod routing;
 pub mod sync;
 pub mod vault;

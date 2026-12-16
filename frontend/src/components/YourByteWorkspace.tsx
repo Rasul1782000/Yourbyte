@@ -1,23 +1,31 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Activity,
-  Archive,
-  Box,
   Check,
   Copy,
   Download,
-  Film,
-  Folder,
-  Gamepad2,
   Gauge,
-  HardDrive,
   Search,
   Trash2,
 } from 'lucide-react';
 import { VaultStageCanvas } from '../three/VaultStageCanvas';
-import type { TierId } from '../three/models';
+import {
+  type ActiveTransferJob,
+  type ConnectedDrive,
+  type FileFormatCategory,
+  formatBytes,
+  formatDriveTypeLabel,
+} from '../types/yourbyte';
 import { BrandLogo } from './BrandLogo';
+import {
+  Icon3DCubeStage,
+  Icon3DDriveByType,
+  Icon3DFileFormat,
+  Icon3DFolder,
+  type Icon3DProps,
+  Icon3DPipelineStream,
+  Icon3DVirtualDrive,
+} from './Vector3DIcons';
 
 export type AstroRoute = '/' | '/pipeline';
 
@@ -25,6 +33,8 @@ interface VirtualFile {
   path: string;
   folder: '/Downloads' | '/Videos' | '/Games' | '/Archives';
   name: string;
+  extension?: string;
+  formatCategory?: FileFormatCategory;
   logicalBytes: number;
   compressedBytes: number;
   compressionRatio: number;
@@ -35,6 +45,8 @@ interface VirtualFile {
 
 interface VaultState {
   files: VirtualFile[];
+  connectedDrives: ConnectedDrive[];
+  activeTransfers: ActiveTransferJob[];
   vaultStats: {
     totalFiles: number;
     logicalBytes: number;
@@ -49,37 +61,91 @@ interface VaultState {
     ramWriteMbps: number;
     nvmeFlushMbps: number;
   };
-  syncConfig?: {
-    mode: string;
-  };
 }
 
 interface Props {
   activeRoute?: AstroRoute;
 }
 
-function formatBytes(bytes: number): string {
-  if (bytes <= 0) return '0 B';
-  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
-  const idx = Math.min(units.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
-  const val = bytes / Math.pow(1024, idx);
-  return `${val >= 100 ? val.toFixed(0) : val.toFixed(2)} ${units[idx]}`;
-}
-
-const NAV_LINKS: Array<{ href: AstroRoute; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { href: '/', label: 'Virtual Drive', icon: HardDrive },
-  { href: '/pipeline', label: 'Pipeline & Cache', icon: Activity },
+const NAV_LINKS: Array<{
+  href: AstroRoute;
+  label: string;
+  icon: React.FC<Icon3DProps>;
+}> = [
+  { href: '/', label: 'Virtual Drive', icon: Icon3DVirtualDrive },
+  { href: '/pipeline', label: 'Pipeline & Cache', icon: Icon3DPipelineStream },
 ];
 
-const FOLDER_META: Record<
-  VirtualFile['folder'],
-  { icon: React.ComponentType<{ className?: string }>; bg: string; text: string }
-> = {
-  '/Downloads': { icon: Download, bg: 'bg-blue-50', text: 'text-blue-600' },
-  '/Videos': { icon: Film, bg: 'bg-indigo-50', text: 'text-indigo-600' },
-  '/Games': { icon: Gamepad2, bg: 'bg-emerald-50', text: 'text-emerald-600' },
-  '/Archives': { icon: Archive, bg: 'bg-amber-50', text: 'text-amber-600' },
-};
+const FALLBACK_DRIVES: ConnectedDrive[] = [
+  {
+    id: 'yourbyte-virtual-drive',
+    deviceId: 'YB-VFS-RAMDISK-01',
+    vendor: 'Your Byte Engine',
+    model: 'RAM + zstd NVMe Virtual Drive',
+    driveType: 'VIRTUAL',
+    interfaceBus: 'WinFsp / FUSE3 + RAM Ring Buffer',
+    mountPath: 'Y:\\',
+    capacityBytes: 64 * 1024 ** 3,
+    usedBytes: 3_410_200_120,
+    freeBytes: 60 * 1024 ** 3,
+    readSpeedMbps: 5380,
+    writeSpeedMbps: 4280,
+    status: 'Active',
+    isHostDetected: true,
+    activeProgressPct: 0,
+  },
+  {
+    id: 'host-root-ssd',
+    deviceId: 'NVME-A1B2-C3D4-E5F6',
+    vendor: 'Samsung / Cloud NVMe',
+    model: 'Host Root NVMe SSD',
+    driveType: 'SSD',
+    interfaceBus: 'NVMe PCIe 4.0 x4',
+    mountPath: '/',
+    capacityBytes: 512 * 1024 ** 3,
+    usedBytes: 128 * 1024 ** 3,
+    freeBytes: 384 * 1024 ** 3,
+    readSpeedMbps: 4850,
+    writeSpeedMbps: 3620,
+    status: 'Active',
+    isHostDetected: true,
+    activeProgressPct: 0,
+  },
+  {
+    id: 'target-hdd-1',
+    deviceId: 'WD-WMC4N0K91824',
+    vendor: 'Western Digital',
+    model: 'WD Red Plus 4TB 3.5"',
+    driveType: 'HDD',
+    interfaceBus: 'SATA III 6Gb/s (7200 RPM)',
+    mountPath: 'D:\\ArchiveHDD',
+    capacityBytes: 4 * 1024 ** 4,
+    usedBytes: 1.42 * 1024 ** 4,
+    freeBytes: 2.58 * 1024 ** 4,
+    readSpeedMbps: 215,
+    writeSpeedMbps: 192,
+    status: 'Idle',
+    isHostDetected: false,
+    activeProgressPct: 0,
+  },
+  {
+    id: 'target-usb-1',
+    deviceId: 'USB-0781-5581-9F2C',
+    vendor: 'SanDisk',
+    model: 'Extreme PRO USB 3.2',
+    driveType: 'USB_FLASH',
+    interfaceBus: 'USB 3.2 Gen 2',
+    mountPath: 'E:\\USBFlash',
+    capacityBytes: 256 * 1024 ** 3,
+    usedBytes: 68 * 1024 ** 3,
+    freeBytes: 188 * 1024 ** 3,
+    readSpeedMbps: 420,
+    writeSpeedMbps: 380,
+    status: 'Idle',
+    isHostDetected: false,
+    activeProgressPct: 0,
+  },
+];
 
 export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
   const [state, setState] = useState<VaultState | null>(null);
@@ -87,7 +153,7 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
   const [query, setQuery] = useState('');
   const [copied, setCopied] = useState(false);
   const [benchmarkNote, setBenchmarkNote] = useState<string | null>(null);
-  const [selectedTier, setSelectedTier] = useState<TierId | null>(null);
+  const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
     try {
@@ -105,6 +171,8 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
           path: '/Downloads/ubuntu-24.04.2-desktop-amd64.iso',
           folder: '/Downloads',
           name: 'ubuntu-24.04.2-desktop-amd64.iso',
+          extension: 'iso',
+          formatCategory: 'Disk Image',
           logicalBytes: 5_912_100_864,
           compressedBytes: 3_410_200_120,
           compressionRatio: 1.73,
@@ -113,6 +181,8 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
           downloadable: false,
         },
       ],
+      connectedDrives: FALLBACK_DRIVES,
+      activeTransfers: [],
       vaultStats: {
         totalFiles: 1,
         logicalBytes: 5_912_100_864,
@@ -127,9 +197,6 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
         ramWriteMbps: 4280,
         nvmeFlushMbps: 1940,
       },
-      syncConfig: {
-        mode: 'local_only',
-      },
     });
   }, []);
 
@@ -137,13 +204,22 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
     loadState();
   }, [loadState]);
 
+  const hasJobs = (state?.activeTransfers.length ?? 0) > 0;
+  useEffect(() => {
+    const id = window.setInterval(loadState, hasJobs ? 700 : 5000);
+    return () => window.clearInterval(id);
+  }, [hasJobs, loadState]);
+
   const filtered = useMemo(() => {
     if (!state) return [];
     const q = query.trim().toLowerCase();
     return state.files.filter(
       (f) =>
         (folderFilter === 'All' || f.folder === folderFilter) &&
-        (!q || f.name.toLowerCase().includes(q)),
+        (!q ||
+          f.name.toLowerCase().includes(q) ||
+          (f.extension ?? '').toLowerCase().includes(q) ||
+          (f.formatCategory ?? '').toLowerCase().includes(q)),
     );
   }, [state, folderFilter, query]);
 
@@ -219,7 +295,7 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
                     active ? 'bg-blue-50 text-blue-700' : 'text-slate-700 hover:bg-slate-100'
                   }`}
                 >
-                  <Icon className="w-4 h-4 shrink-0" />
+                  <Icon size={20} />
                   <span>{item.label}</span>
                 </a>
               );
@@ -261,57 +337,71 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
         <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto space-y-6">
           {state && (
             <>
-              <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
-                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
-                  <p className="text-xs text-slate-500">RAM Ring Buffer</p>
-                  <p className="mt-1.5 text-xl font-semibold font-mono tabular-nums">
-                    {formatBytes(state.cacheTelemetry.ramUsedBytes)}
-                  </p>
-                  <p className="mt-1 text-xs font-mono tabular-nums text-blue-600">
-                    {state.cacheTelemetry.ramWriteMbps} MB/s ingest
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
-                  <p className="text-xs text-slate-500">NVMe Vault (redb + zstd)</p>
-                  <p className="mt-1.5 text-xl font-semibold font-mono tabular-nums">
-                    {formatBytes(state.vaultStats.compressedBytes)}
-                  </p>
-                  <p className="mt-1 text-xs font-mono tabular-nums text-slate-500">
-                    {state.vaultStats.totalFiles} files
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
-                  <p className="text-xs text-slate-500">Space Saved</p>
-                  <p className="mt-1.5 text-xl font-semibold font-mono tabular-nums text-emerald-600">
-                    {formatBytes(state.vaultStats.savedBytes)}
-                  </p>
-                  <p className="mt-1 text-xs font-mono tabular-nums text-slate-500">
-                    {state.vaultStats.compressionRatio}x ratio
-                  </p>
-                </div>
-                <div className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col justify-between">
-                  <p className="text-xs text-slate-500">Virtual Volume</p>
-                  <p className="mt-1.5 text-xl font-semibold font-mono">Y:\</p>
-                  <p className="mt-1 text-xs text-slate-500">Your Byte · WinFsp / FUSE3</p>
-                </div>
-              </section>
-
               <section className="bg-white border border-slate-200 rounded-lg p-3 space-y-2">
                 <div className="px-1 flex items-center gap-2 text-xs font-semibold text-slate-800">
-                  <Box className="w-4 h-4 text-blue-600" />
-                  <span>Interactive 3D Virtual Storage Pipeline</span>
+                  <Icon3DCubeStage size={28} />
+                  <span>Interactive 3D Connected Drives &amp; Transfer Vision</span>
                 </div>
                 <VaultStageCanvas
+                  drives={state.connectedDrives}
+                  activeTransfers={state.activeTransfers}
+                  selectedDriveId={selectedDriveId}
+                  onSelectDrive={setSelectedDriveId}
                   ramUtilizationPct={ramPct}
                   ramWriteMbps={state.cacheTelemetry.ramWriteMbps}
-                  nvmeFlushMbps={state.cacheTelemetry.nvmeFlushMbps}
                   compressionRatio={state.vaultStats.compressionRatio}
-                  totalFiles={state.vaultStats.totalFiles}
-                  syncMode={state.syncConfig?.mode ?? 'local_only'}
-                  selectedTier={selectedTier}
-                  onSelectTier={setSelectedTier}
-                  heightClassName="h-[300px]"
+                  heightClassName="h-[320px]"
                 />
+              </section>
+
+              {state.activeTransfers.length > 0 && (
+                <section className="bg-white border border-slate-200 rounded-lg p-4 space-y-2">
+                  <h2 className="text-xs font-semibold text-slate-900">
+                    Active Transfer Progress ({state.activeTransfers.length})
+                  </h2>
+                  {state.activeTransfers.map((job) => (
+                    <div key={job.id} className="space-y-1 text-xs font-mono">
+                      <div className="flex justify-between">
+                        <span>{job.fileName} ({job.stage})</span>
+                        <span>{job.progressPct}% · {job.currentMbps} MB/s</span>
+                      </div>
+                      <div className="h-2 bg-slate-100 rounded overflow-hidden">
+                        <div className="h-full bg-blue-600" style={{ width: `${job.progressPct}%` }} />
+                      </div>
+                    </div>
+                  ))}
+                </section>
+              )}
+
+              <section className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-4 items-stretch">
+                {state.connectedDrives.map((drive) => (
+                  <div
+                    key={drive.id}
+                    onClick={() => setSelectedDriveId(drive.id)}
+                    className={`cursor-pointer bg-white border rounded-lg p-4 space-y-2 ${
+                      selectedDriveId === drive.id ? 'border-blue-600' : 'border-slate-200'
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <Icon3DDriveByType driveType={drive.driveType} size={36} />
+                        <span className="font-mono font-semibold text-blue-700 truncate">
+                          {formatDriveTypeLabel(drive.driveType)}
+                        </span>
+                      </div>
+                    </div>
+                    <p className="text-xs font-semibold truncate">
+                      {drive.vendor} · {drive.model}
+                    </p>
+                    <p className="text-[11px] font-mono text-slate-500 truncate">{drive.deviceId}</p>
+                    <div className="flex justify-between text-[11px] font-mono tabular-nums">
+                      <span>{formatBytes(drive.capacityBytes)}</span>
+                      <span className="text-emerald-700">
+                        {drive.readSpeedMbps}/{drive.writeSpeedMbps} MB/s
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </section>
             </>
           )}
@@ -372,7 +462,7 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
                     type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Filter virtual files..."
+                    placeholder="Filter files or formats..."
                     className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300"
                   />
                 </div>
@@ -380,22 +470,24 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
 
               {filtered.length === 0 ? (
                 <div className="p-10 text-center text-xs text-slate-500">
-                  <Folder className="w-7 h-7 mx-auto mb-2 text-slate-400" />
+                  <Icon3DFolder folder="/Downloads" size={40} className="mx-auto mb-2" />
                   No virtual files found in {folderFilter}.
                 </div>
               ) : (
                 <div className="overflow-x-auto">
                   <table className="w-full min-w-[680px] table-fixed text-left text-xs">
                     <colgroup>
-                      <col className="w-[46%]" />
-                      <col className="w-[15%]" />
-                      <col className="w-[15%]" />
+                      <col className="w-[40%]" />
+                      <col className="w-[16%]" />
                       <col className="w-[12%]" />
                       <col className="w-[12%]" />
+                      <col className="w-[10%]" />
+                      <col className="w-[10%]" />
                     </colgroup>
                     <thead className="bg-slate-50 text-slate-500 border-b border-slate-200">
                       <tr>
-                        <th className="py-2.5 px-4 font-medium">Virtual File &amp; Folder</th>
+                        <th className="py-2.5 px-4 font-medium">Virtual File</th>
+                        <th className="py-2.5 px-3 font-medium">Format</th>
                         <th className="py-2.5 px-3 font-medium text-right">Logical</th>
                         <th className="py-2.5 px-3 font-medium text-right">Compressed</th>
                         <th className="py-2.5 px-3 font-medium text-right">Ratio</th>
@@ -405,8 +497,6 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
                     <tbody className="divide-y divide-slate-200">
                       <AnimatePresence initial={false}>
                         {filtered.map((f) => {
-                          const meta = FOLDER_META[f.folder] ?? FOLDER_META['/Downloads'];
-                          const Icon = meta.icon;
                           return (
                             <motion.tr
                               key={f.path}
@@ -418,11 +508,10 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
                             >
                               <td className="py-3 px-4 align-middle">
                                 <div className="flex items-center gap-3 min-w-0">
-                                  <div
-                                    className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${meta.bg}`}
-                                  >
-                                    <Icon className={`w-4 h-4 ${meta.text}`} />
-                                  </div>
+                                  <Icon3DFileFormat
+                                    category={f.formatCategory ?? 'Binary'}
+                                    size={32}
+                                  />
                                   <div className="min-w-0">
                                     <div className="font-mono font-medium truncate">{f.name}</div>
                                     <div className="text-[11px] text-slate-500 truncate">
@@ -430,6 +519,12 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
                                     </div>
                                   </div>
                                 </div>
+                              </td>
+                              <td className="py-3 px-3 align-middle text-[11px]">
+                                <span className="font-mono uppercase font-semibold mr-1">
+                                  {f.extension ?? 'bin'}
+                                </span>
+                                <span className="text-slate-500">{f.formatCategory ?? 'File'}</span>
                               </td>
                               <td className="py-3 px-3 align-middle text-right font-mono tabular-nums">
                                 {formatBytes(f.logicalBytes)}

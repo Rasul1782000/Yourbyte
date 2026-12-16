@@ -1,41 +1,63 @@
 import React, { useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
+import type { ConnectedDrive } from '../types/yourbyte';
 
 interface StageDownloadModalProps {
   open: boolean;
+  drives: ConnectedDrive[];
   onClose: () => void;
   onStage: (payload: {
     virtualPath: string;
     simulatedSizeMb: number;
     source: string;
     autoRoute: boolean;
+    targetDriveId?: string;
   }) => Promise<string | null>;
 }
 
 const STAGE_PRESETS = [
   {
-    label: 'Fedora 41 Workstation ISO (2.4 GB)',
+    label: 'Fedora 41 ISO',
     virtualPath: '/Downloads/Fedora-Workstation-Live-x86_64-41.iso',
     sizeMb: 2450,
     source: 'Firefox · Browser Stream',
   },
   {
-    label: 'Unreal 5.5 Source Archive (4.8 GB)',
+    label: 'Unreal 5.5 (.tar.zst)',
     virtualPath: '/Games/unreal-engine-5.5-linux.tar.zst',
     sizeMb: 4800,
     source: 'Chrome · Browser Stream',
   },
   {
-    label: 'CinemaDNG Raw Clip (1.8 GB)',
+    label: '6K Video (.mov)',
     virtualPath: '/Videos/aerial-coastline-6k.mov',
     sizeMb: 1840,
     source: 'Edge · Browser Stream',
+  },
+  {
+    label: 'Telemetry Spec (.json)',
+    virtualPath: '/Downloads/cluster-telemetry.json',
+    sizeMb: 4,
+    source: 'API · Stream',
+  },
+  {
+    label: 'AI Weights (.gguf)',
+    virtualPath: '/Archives/llama-3.2-quant.gguf',
+    sizeMb: 1200,
+    source: 'HuggingFace · Stream',
+  },
+  {
+    label: 'Design Asset (.svg)',
+    virtualPath: '/Downloads/system-topology.svg',
+    sizeMb: 2,
+    source: 'Browser · Stream',
   },
 ];
 
 export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
   open,
+  drives,
   onClose,
   onStage,
 }) => {
@@ -43,6 +65,7 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
   const [sizeMb, setSizeMb] = useState(640);
   const [source, setSource] = useState('Chrome · Browser Stream');
   const [autoRoute, setAutoRoute] = useState(false);
+  const [targetDriveId, setTargetDriveId] = useState('yourbyte-virtual-drive');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -55,6 +78,7 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
       simulatedSizeMb: sizeMb,
       source,
       autoRoute,
+      targetDriveId,
     });
     setBusy(false);
     if (err) setError(err);
@@ -82,7 +106,7 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
           >
             <div className="flex items-center justify-between">
               <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Stage Browser Download into RAM Ring Buffer
+                Stage File or Download Stream (Any Format)
               </h2>
               <button
                 type="button"
@@ -96,7 +120,7 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
 
             <div className="space-y-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Quick Stream Presets
+                Multi-Format Quick Presets
               </p>
               <div className="flex flex-wrap gap-2">
                 {STAGE_PRESETS.map((preset) => (
@@ -120,7 +144,7 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
             <form onSubmit={handleSubmit} className="space-y-4">
               <div>
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
-                  Target Virtual Path or Filename
+                  Target Virtual Path or Any Extension
                 </label>
                 <input
                   type="text"
@@ -130,8 +154,25 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
                   required
                 />
                 <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                  Validated against parent traversal (`..`) and Windows reserved device names (`CON`, `NUL`).
+                  Supports all formats (.iso, .mp4, .json, .png, .svg, .gguf, .pak, .zip, binaries).
                 </p>
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1">
+                  Destination Connected Drive
+                </label>
+                <select
+                  value={targetDriveId}
+                  onChange={(e) => setTargetDriveId(e.target.value)}
+                  className="w-full px-3 py-2 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100"
+                >
+                  {drives.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      [{d.driveType}] {d.vendor} · {d.model} ({d.deviceId})
+                    </option>
+                  ))}
+                </select>
               </div>
 
               <label className="flex items-center gap-2 text-xs text-slate-700 dark:text-slate-300">

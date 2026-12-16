@@ -174,3 +174,19 @@ fn folder_router_adds_and_removes_rules_safely() {
         "/Downloads/movie.mkv"
     );
 }
+
+#[test]
+fn drive_classifier_distinguishes_ssd_hdd_and_usb_flash() {
+    use yourbyte_core::drives::{classify_block_device, detect_file_format, generate_device_id, DriveKind};
+
+    assert_eq!(classify_block_device("nvme0n1", false, false), DriveKind::Ssd);
+    assert_eq!(classify_block_device("sda", false, true), DriveKind::Hdd);
+    assert_eq!(classify_block_device("sdb", true, false), DriveKind::UsbFlash);
+
+    let id = generate_device_id("samsung-990-pro", "NVME");
+    assert!(id.starts_with("NVME-"));
+
+    let zst = detect_file_format("archive.tar.zst", &[0x28, 0xB5, 0x2F, 0xFD]);
+    assert_eq!(zst.format_category, "Archive");
+    assert_eq!(zst.magic_signature, "Zstandard Frame");
+}

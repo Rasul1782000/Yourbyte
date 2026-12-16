@@ -16,6 +16,7 @@ use std::sync::Arc;
 use std::time::Instant;
 use tokio::sync::RwLock;
 use yourbyte_core::cache::HotRingCache;
+use yourbyte_core::drives::{detect_file_format, detect_host_drives, ConnectedDrive, DriveKind};
 use yourbyte_core::routing::{FolderRouter, RoutingRule};
 use yourbyte_core::sync::{ColdSyncWorker, SyncDestination};
 use yourbyte_core::vault::{NvmeVault, SyncState, VirtualFileMeta};
@@ -97,14 +98,37 @@ pub struct ApiVirtualFileEntry {
     pub path: String,
     pub folder: String,
     pub name: String,
+    pub extension: String,
+    pub mime_type: String,
+    pub format_category: String,
+    pub magic_signature: String,
     pub logical_bytes: u64,
     pub compressed_bytes: u64,
     pub chunk_ids: Vec<String>,
     pub compression_ratio: f64,
     pub sync_state: SyncState,
+    pub target_drive_id: String,
     pub created_at: u64,
     pub source: String,
     pub downloadable: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiActiveTransferJob {
+    pub id: String,
+    pub file_name: String,
+    pub virtual_path: String,
+    pub format_category: String,
+    pub extension: String,
+    pub target_drive_id: String,
+    pub target_drive_name: String,
+    pub stage: String,
+    pub progress_pct: u8,
+    pub processed_bytes: u64,
+    pub total_bytes: u64,
+    pub current_mbps: u64,
+    pub started_at: u64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -138,6 +162,8 @@ pub struct VaultStateResponse {
     pub unix_mount_point: String,
     pub volume_label: String,
     pub files: Vec<ApiVirtualFileEntry>,
+    pub connected_drives: Vec<ConnectedDrive>,
+    pub active_transfers: Vec<ApiActiveTransferJob>,
     pub vault_stats: ApiVaultStats,
     pub cache_telemetry: ApiCacheTelemetry,
     pub sync_config: ApiSyncTargetConfig,
@@ -213,6 +239,7 @@ impl DaemonState {
             .map(|m| {
                 let folder = infer_folder(&m.path).to_string();
                 let name = m.path.rsplit('/').next().unwrap_or(&m.path).to_string();
+                let fmt = detect_file_format(&name, &[]);
                 let ratio = if m.compressed_size > 0 {
                     ((m.logical_size as f64 / m.compressed_size as f64) * 100.0).round() / 100.0
                 } else {
@@ -226,11 +253,16 @@ impl DaemonState {
                     path: m.path,
                     folder,
                     name,
+                    extension: fmt.extension,
+                    mime_type: fmt.mime_type,
+                    format_category: fmt.format_category,
+                    magic_signature: fmt.magic_signature,
                     logical_bytes: m.logical_size,
                     compressed_bytes: m.compressed_size,
                     chunk_ids: m.chunk_ids,
                     compression_ratio: ratio,
                     sync_state: m.sync_state,
+                    target_drive_id: "yourbyte-virtual-drive".into(),
                     created_at: m.created_at_ms,
                     source,
                     downloadable: true,
@@ -251,11 +283,33 @@ impl DaemonState {
         let ram_write_mbps = latest_pt.map(|p| p.ram_write_mbps).unwrap_or(4280);
         let nvme_flush_mbps = latest_pt.map(|p| p.nvme_flush_mbps).unwrap_or(1940);
 
+        let virtual_cap = cache.ram_capacity_bytes.saturating_mul(32).max(64 * 1024 * 1024 * 1024);
+        let mut connected_drives = vec![ConnectedDrive {
+            id: "yourbyte-virtual-drive".into(),
+            device_id: "YB-VFS-RAMDISK-01".into(),
+            vendor: "Your Byte Engine".into(),
+            model: "RAM + zstd NVMe Virtual Drive".into(),
+            drive_type: DriveKind::Virtual,
+            interface_bus: "WinFsp / FUSE3 + RAM Ring Buffer".into(),
+            mount_path: self.vfs.config.mount_point.clone(),
+            capacity_bytes: virtual_cap,
+            used_bytes: stats.compressed_bytes,
+            free_bytes: virtual_cap.saturating_sub(stats.compressed_bytes),
+            read_speed_mbps: ram_write_mbps + 1100,
+            write_speed_mbps: ram_write_mbps,
+            status: "Active".into(),
+            is_host_detected: true,
+            active_progress_pct: 0,
+        }];
+        connected_drives.extend(detect_host_drives());
+
         Ok(VaultStateResponse {
             mount_point: self.vfs.config.mount_point.clone(),
             unix_mount_point: "~/Your-Byte".into(),
             volume_label: self.vfs.config.volume_label.clone(),
             files,
+            connected_drives,
+            active_transfers: Vec::new(),
             vault_stats: ApiVaultStats {
                 total_files: stats.total_files,
                 logical_bytes: stats.logical_bytes,
@@ -304,8 +358,11 @@ pub fn build_router(state: Arc<DaemonState>) -> Router {
     Router::new()
         .route("/api/health", get(health))
         .route("/api/vault/state", get(vault_state))
+        .route("/api/drives", get(list_drives))
+        .route("/api/drives/rescan", post(list_drives))
         .route("/api/vault/stage", post(stage_download))
         .route("/api/vault/upload", post(upload_binary))
+        .route("/api/vault/preview", get(preview_file))
         .route("/api/vault/download", get(download_verified))
         .route(
             "/api/vault/file",
@@ -325,6 +382,73 @@ async fn health() -> impl IntoResponse {
         "service": "yourbyte-rust-daemon",
         "language": "rust"
     }))
+}
+
+async fn list_drives(State(state): State<Arc<DaemonState>>) -> Response {
+    match state.build_summary().await {
+        Ok(summary) => Json(serde_json::json!({
+            "drives": summary.connected_drives,
+            "state": summary
+        }))
+        .into_response(),
+        Err(e) => api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn preview_file(
+    State(state): State<Arc<DaemonState>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Response {
+    let raw_path = q.get("path").map(String::as_str).unwrap_or("");
+    let vpath = match VirtualPath::parse(raw_path) {
+        Ok(p) => p,
+        Err(e) => return api_err(StatusCode::BAD_REQUEST, e.to_string()),
+    };
+
+    let bytes = match state.vault.read_file_verified(&vpath) {
+        Ok(b) => b,
+        Err(YourByteError::NotFound(msg)) => return api_err(StatusCode::NOT_FOUND, msg),
+        Err(e) => return api_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    let name = vpath.file_name().unwrap_or("file.bin");
+    let fmt = detect_file_format(name, &bytes);
+    let sample_len = bytes.len().min(4096);
+    let hex_lines: Vec<String> = bytes[..bytes.len().min(256)]
+        .chunks(16)
+        .enumerate()
+        .map(|(idx, row)| {
+            let hex_part = row.iter().map(|b| format!("{b:02x}")).collect::<Vec<_>>().join(" ");
+            let ascii_part: String = row
+                .iter()
+                .map(|&b| if (32..=126).contains(&b) { b as char } else { '.' })
+                .collect();
+            format!("{:08x}  {:<47}  |{ascii_part}|", idx * 16, hex_part)
+        })
+        .collect();
+
+    let is_text = fmt.format_category == "Code"
+        || fmt.format_category == "Document"
+        || bytes[..bytes.len().min(256)].iter().all(|&b| matches!(b, 9 | 10 | 13 | 32..=126));
+
+    let text_preview = if is_text {
+        String::from_utf8_lossy(&bytes[..sample_len]).to_string()
+    } else {
+        String::new()
+    };
+
+    Json(serde_json::json!({
+        "ok": true,
+        "previewKind": if is_text { "text" } else { "hex" },
+        "mimeType": fmt.mime_type,
+        "formatCategory": fmt.format_category,
+        "magicSignature": fmt.magic_signature,
+        "textPreview": if is_text { Some(text_preview) } else { None::<String> },
+        "hexPreview": hex_lines.join("\n"),
+        "truncated": bytes.len() > sample_len,
+        "totalBytes": bytes.len(),
+    }))
+    .into_response()
 }
 
 async fn vault_state(State(state): State<Arc<DaemonState>>) -> Response {

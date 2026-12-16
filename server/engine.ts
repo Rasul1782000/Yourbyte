@@ -1,22 +1,63 @@
 import crypto from 'node:crypto';
 import path from 'node:path';
 import zlib from 'node:zlib';
+import {
+  attachCustomDrive,
+  collectConnectedDrives,
+  type ConnectedDrive,
+  detachCustomDrive,
+  type DriveType,
+  updateDriveSpeedStats,
+} from './drives.ts';
 import { sanitizeVirtualPath, validateS3Endpoint } from './security.ts';
 
 export type VirtualFolderName = '/Downloads' | '/Videos' | '/Games' | '/Archives';
+
+export type FileFormatCategory =
+  | 'Archive'
+  | 'Video'
+  | 'Audio'
+  | 'Image'
+  | 'Document'
+  | 'Code'
+  | 'Disk Image'
+  | 'Game Asset'
+  | 'AI / Model'
+  | 'Binary';
 
 export interface VirtualFileEntry {
   path: string;
   folder: VirtualFolderName;
   name: string;
+  extension: string;
+  mimeType: string;
+  formatCategory: FileFormatCategory;
+  magicSignature: string;
   logicalBytes: number;
   compressedBytes: number;
   chunkIds: string[];
   compressionRatio: number;
   syncState: 'LocalVaultOnly' | 'QueuedForSync' | 'SyncedExternal';
+  targetDriveId: string;
   createdAt: number;
   source: string;
   downloadable: boolean;
+}
+
+export interface ActiveTransferJob {
+  id: string;
+  fileName: string;
+  virtualPath: string;
+  formatCategory: FileFormatCategory;
+  extension: string;
+  targetDriveId: string;
+  targetDriveName: string;
+  stage: 'RAM Buffer' | 'zstd + SHA-256' | 'NVMe Vault' | 'Drive Sync' | 'Completed';
+  progressPct: number;
+  processedBytes: number;
+  totalBytes: number;
+  currentMbps: number;
+  startedAt: number;
 }
 
 export interface RoutingRule {
@@ -34,7 +75,7 @@ export interface EngineSettings {
 export interface TransferLogEntry {
   id: string;
   timestamp: string;
-  action: 'Staged' | 'Uploaded' | 'Synced' | 'Moved' | 'Benchmark' | 'Deleted';
+  action: 'Staged' | 'Uploaded' | 'Synced' | 'Moved' | 'Benchmark' | 'Deleted' | 'Drive';
   path: string;
   detail: string;
 }
@@ -63,18 +104,23 @@ interface StoredChunk {
 
 const VALID_FOLDERS: VirtualFolderName[] = ['/Downloads', '/Videos', '/Games', '/Archives'];
 
-// In-memory Tier 1 + Tier 2 state
 const chunkStore = new Map<string, StoredChunk>();
 const fileStore = new Map<string, VirtualFileEntry>();
 const transferLogs: TransferLogEntry[] = [];
+const activeTransfers: ActiveTransferJob[] = [];
 
 let routingRules: RoutingRule[] = [
   { id: 'rule-iso', extension: 'iso', targetFolder: '/Downloads' },
+  { id: 'rule-img', extension: 'img', targetFolder: '/Downloads' },
+  { id: 'rule-pdf', extension: 'pdf', targetFolder: '/Downloads' },
   { id: 'rule-mov', extension: 'mov', targetFolder: '/Videos' },
   { id: 'rule-mp4', extension: 'mp4', targetFolder: '/Videos' },
+  { id: 'rule-mkv', extension: 'mkv', targetFolder: '/Videos' },
   { id: 'rule-pak', extension: 'pak', targetFolder: '/Games' },
   { id: 'rule-tar', extension: 'tar', targetFolder: '/Archives' },
   { id: 'rule-zip', extension: 'zip', targetFolder: '/Archives' },
+  { id: 'rule-zst', extension: 'zst', targetFolder: '/Archives' },
+  { id: 'rule-7z', extension: '7z', targetFolder: '/Archives' },
 ];
 
 let engineSettings: EngineSettings = {
@@ -85,7 +131,7 @@ let engineSettings: EngineSettings = {
 
 let syncConfig: SyncTargetConfig = {
   mode: 'rustfs_s3',
-  usbMountPath: 'E:\\YourByteArchive',
+  usbMountPath: 'E:\\USBFlash',
   s3Endpoint: 'http://192.168.1.50:9000',
   s3Bucket: 'yourbyte-vault',
   s3Region: 'us-east-1',
@@ -106,6 +152,95 @@ const throughputHistory: ThroughputPoint[] = [
   { timestamp: '12:28:10', ramWriteMbps: 4450, nvmeFlushMbps: 1960, ramPct: 12 },
   { timestamp: '12:29:10', ramWriteMbps: 4280, nvmeFlushMbps: 1940, ramPct: 9 },
 ];
+
+const MIME_MAP: Record<string, { mime: string; category: FileFormatCategory }> = {
+  iso: { mime: 'application/x-iso9660-image', category: 'Disk Image' },
+  img: { mime: 'application/octet-stream', category: 'Disk Image' },
+  dmg: { mime: 'application/x-apple-diskimage', category: 'Disk Image' },
+  vhd: { mime: 'application/x-virtualbox-vhd', category: 'Disk Image' },
+  mp4: { mime: 'video/mp4', category: 'Video' },
+  mov: { mime: 'video/quicktime', category: 'Video' },
+  mkv: { mime: 'video/x-matroska', category: 'Video' },
+  webm: { mime: 'video/webm', category: 'Video' },
+  avi: { mime: 'video/x-msvideo', category: 'Video' },
+  mp3: { mime: 'audio/mpeg', category: 'Audio' },
+  wav: { mime: 'audio/wav', category: 'Audio' },
+  flac: { mime: 'audio/flac', category: 'Audio' },
+  ogg: { mime: 'audio/ogg', category: 'Audio' },
+  png: { mime: 'image/png', category: 'Image' },
+  jpg: { mime: 'image/jpeg', category: 'Image' },
+  jpeg: { mime: 'image/jpeg', category: 'Image' },
+  webp: { mime: 'image/webp', category: 'Image' },
+  gif: { mime: 'image/gif', category: 'Image' },
+  svg: { mime: 'image/svg+xml', category: 'Image' },
+  zip: { mime: 'application/zip', category: 'Archive' },
+  tar: { mime: 'application/x-tar', category: 'Archive' },
+  zst: { mime: 'application/zstd', category: 'Archive' },
+  gz: { mime: 'application/gzip', category: 'Archive' },
+  '7z': { mime: 'application/x-7z-compressed', category: 'Archive' },
+  rar: { mime: 'application/vnd.rar', category: 'Archive' },
+  pak: { mime: 'application/x-pak', category: 'Game Asset' },
+  wad: { mime: 'application/x-doom-wad', category: 'Game Asset' },
+  gguf: { mime: 'application/x-gguf', category: 'AI / Model' },
+  safetensors: { mime: 'application/x-safetensors', category: 'AI / Model' },
+  onnx: { mime: 'application/x-onnx', category: 'AI / Model' },
+  pdf: { mime: 'application/pdf', category: 'Document' },
+  csv: { mime: 'text/csv', category: 'Document' },
+  txt: { mime: 'text/plain', category: 'Document' },
+  md: { mime: 'text/markdown', category: 'Document' },
+  json: { mime: 'application/json', category: 'Code' },
+  ts: { mime: 'text/typescript', category: 'Code' },
+  tsx: { mime: 'text/typescript', category: 'Code' },
+  js: { mime: 'text/javascript', category: 'Code' },
+  rs: { mime: 'text/rust', category: 'Code' },
+  py: { mime: 'text/x-python', category: 'Code' },
+  html: { mime: 'text/html', category: 'Code' },
+  css: { mime: 'text/css', category: 'Code' },
+  yaml: { mime: 'application/yaml', category: 'Code' },
+  yml: { mime: 'application/yaml', category: 'Code' },
+  toml: { mime: 'application/toml', category: 'Code' },
+  sql: { mime: 'application/sql', category: 'Code' },
+};
+
+export function detectFileFormat(filename: string, payload: Buffer): {
+  extension: string;
+  mimeType: string;
+  formatCategory: FileFormatCategory;
+  magicSignature: string;
+} {
+  const base = path.posix.basename(filename);
+  const parts = base.split('.');
+  const extension = parts.length > 1 ? parts.pop()!.toLowerCase() : 'bin';
+  const mapped = MIME_MAP[extension] ?? {
+    mime: 'application/octet-stream',
+    category: 'Binary' as FileFormatCategory,
+  };
+
+  let magicSignature = `${extension.toUpperCase()} Stream`;
+  if (payload.length >= 4) {
+    const hex4 = payload.subarray(0, 4).toString('hex').toUpperCase();
+    if (hex4 === '89504E47') magicSignature = 'PNG Image Header (89 50 4E 47)';
+    else if (hex4.startsWith('FFD8FF')) magicSignature = 'JPEG SOI Marker (FF D8 FF)';
+    else if (hex4 === '25504446') magicSignature = 'PDF Document (%PDF)';
+    else if (hex4 === '504B0304') magicSignature = 'ZIP / PKWARE Container';
+    else if (hex4 === '28B52FFD') magicSignature = 'Zstandard Frame (zstd)';
+    else if (hex4 === '7F454C46') magicSignature = 'ELF Executable Binary';
+    else if (payload.subarray(0, 12).toString('ascii').includes('ftyp')) {
+      magicSignature = 'ISO Base Media / MP4';
+    } else if (payload.subarray(0, 64).every((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126))) {
+      magicSignature = 'UTF-8 Printable Text';
+    } else {
+      magicSignature = `Header 0x${hex4}`;
+    }
+  }
+
+  return {
+    extension,
+    mimeType: mapped.mime,
+    formatCategory: mapped.category,
+    magicSignature,
+  };
+}
 
 function recordLog(action: TransferLogEntry['action'], vpath: string, detail: string) {
   transferLogs.unshift({
@@ -148,12 +283,70 @@ function compressSlice(buf: Buffer): Buffer {
   });
 }
 
+function startActiveProgressJob(params: {
+  fileName: string;
+  virtualPath: string;
+  formatCategory: FileFormatCategory;
+  extension: string;
+  targetDriveId: string;
+  targetDriveName: string;
+  totalBytes: number;
+  speedMbps: number;
+  onComplete?: () => void;
+}) {
+  const job: ActiveTransferJob = {
+    id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    fileName: params.fileName,
+    virtualPath: params.virtualPath,
+    formatCategory: params.formatCategory,
+    extension: params.extension,
+    targetDriveId: params.targetDriveId,
+    targetDriveName: params.targetDriveName,
+    stage: 'RAM Buffer',
+    progressPct: 12,
+    processedBytes: Math.round(params.totalBytes * 0.12),
+    totalBytes: params.totalBytes,
+    currentMbps: params.speedMbps,
+    startedAt: Date.now(),
+  };
+
+  activeTransfers.unshift(job);
+  if (activeTransfers.length > 10) activeTransfers.pop();
+
+  const stages: Array<{ pct: number; stage: ActiveTransferJob['stage']; delayMs: number }> = [
+    { pct: 38, stage: 'zstd + SHA-256', delayMs: 420 },
+    { pct: 68, stage: 'NVMe Vault', delayMs: 880 },
+    { pct: 90, stage: 'Drive Sync', delayMs: 1350 },
+    { pct: 100, stage: 'Completed', delayMs: 1850 },
+  ];
+
+  for (const step of stages) {
+    setTimeout(() => {
+      job.progressPct = step.pct;
+      job.stage = step.stage;
+      job.processedBytes = Math.round((params.totalBytes * step.pct) / 100);
+      if (step.pct < 100) {
+        job.currentMbps = Math.max(180, Math.round(params.speedMbps * (0.85 + Math.random() * 0.3)));
+      } else {
+        params.onComplete?.();
+        setTimeout(() => {
+          const idx = activeTransfers.findIndex((t) => t.id === job.id);
+          if (idx !== -1) activeTransfers.splice(idx, 1);
+        }, 4000);
+      }
+    }, step.delayMs);
+  }
+
+  return job;
+}
+
 function commitVirtualFile(
   vpath: string,
   payloadBuffer: Buffer,
   logicalOverrideBytes: number | null,
   source: string,
   downloadable: boolean,
+  targetDriveId = 'yourbyte-virtual-drive',
 ): VirtualFileEntry {
   const prev = fileStore.get(vpath);
   if (prev) releaseChunks(prev.chunkIds);
@@ -196,15 +389,23 @@ function commitVirtualFile(
       ? Math.max(1, Math.round((compressedTotal / payloadBuffer.length) * logicalOverrideBytes))
       : compressedTotal;
 
+  const name = path.posix.basename(vpath);
+  const fmt = detectFileFormat(name, payloadBuffer);
+
   const entry: VirtualFileEntry = {
     path: vpath,
     folder: inferFolder(vpath),
-    name: path.posix.basename(vpath),
+    name,
+    extension: fmt.extension,
+    mimeType: fmt.mimeType,
+    formatCategory: fmt.formatCategory,
+    magicSignature: fmt.magicSignature,
     logicalBytes,
     compressedBytes: scaledCompressed,
     chunkIds,
     compressionRatio: scaledCompressed > 0 ? Number((logicalBytes / scaledCompressed).toFixed(2)) : 1,
     syncState: syncConfig.mode === 'local_only' ? 'LocalVaultOnly' : 'QueuedForSync',
+    targetDriveId,
     createdAt: Date.now(),
     source,
     downloadable,
@@ -221,27 +422,30 @@ export function seedInitialVault() {
 
   const f1 = commitVirtualFile(
     '/Downloads/ubuntu-24.04.2-desktop-amd64.iso',
-    Buffer.from('UBUNTU-24.04-ISO-BLOCK-HEADER-'.repeat(4096)),
+    Buffer.from('ISO-9660-CD001-UBUNTU-24.04-WORKSTATION-'.repeat(4096)),
     5_912_100_864,
     'Firefox · Browser Stream',
     true,
+    'target-usb-1',
   );
   f1.syncState = 'SyncedExternal';
 
   commitVirtualFile(
     '/Downloads/rust-1.85-offline-bundle.tar.zst',
-    Buffer.from('RUST-CARGO-SDK-ARCHIVE-CHUNK-'.repeat(3072)),
+    Buffer.from('(\xb5/\xfdRUST-CARGO-SDK-ARCHIVE-CHUNK-'.repeat(3072)),
     1_428_684_800,
     'Chrome · Browser Stream',
     true,
+    'yourbyte-virtual-drive',
   );
 
   const f3 = commitVirtualFile(
     '/Videos/studio-drone-reel-4k60.mov',
-    Buffer.from('PRORES-422-HQ-TIMECODE-FRAME-'.repeat(2048)),
+    Buffer.from('\x00\x00\x00\x18ftypqt  PRORES-422-HQ-TIMECODE-'.repeat(2048)),
     4_294_967_296,
     'Edge · Browser Stream',
     true,
+    'target-hdd-1',
   );
   f3.syncState = 'LocalVaultOnly';
 
@@ -251,18 +455,60 @@ export function seedInitialVault() {
     12_884_901_888,
     'Steam · Local VFS Write',
     true,
+    'host-root-ssd',
   );
 
   const f5 = commitVirtualFile(
-    '/Archives/homelab-configs-2026.tar',
-    Buffer.from('YOURBYTE-BACKUP-MANIFEST-JSON-'.repeat(1536)),
-    642_100_224,
+    '/Archives/homelab-configs-2026.json',
+    Buffer.from(
+      JSON.stringify(
+        {
+          volume: 'Your Byte (Y:\\)',
+          compression: 'zstd',
+          chunkAlignmentMb: 1,
+          targets: ['Samsung NVMe SSD', 'Western Digital 4TB HDD', 'SanDisk USB 3.2'],
+        },
+        null,
+        2,
+      ),
+    ),
+    642_100,
     'Edge · Browser Stream',
     true,
+    'target-hdd-1',
   );
   f5.syncState = 'SyncedExternal';
 
   recordLog('Staged', '/Downloads/ubuntu-24.04.2-desktop-amd64.iso', 'Initial vault mounted (Y:\\)');
+}
+
+export function getConnectedDrivesSnapshot(): ConnectedDrive[] {
+  let logicalBytes = 0;
+  let compressedBytes = 0;
+  for (const f of fileStore.values()) {
+    logicalBytes += f.logicalBytes;
+    compressedBytes += f.compressedBytes;
+  }
+
+  const activeByDrive = new Map<string, { pct: number; label: string }>();
+  for (const job of activeTransfers) {
+    if (job.progressPct < 100 && !activeByDrive.has(job.targetDriveId)) {
+      activeByDrive.set(job.targetDriveId, {
+        pct: job.progressPct,
+        label: `${job.fileName} (${job.stage})`,
+      });
+    }
+  }
+
+  return collectConnectedDrives({
+    virtualMountPoint: 'Y:\\',
+    virtualLogicalBytes: logicalBytes,
+    virtualCompressedBytes: compressedBytes,
+    ramCapacityBytes: engineSettings.ramCapacityMb * 1024 * 1024,
+    ramWriteMbps: latestRamMbps,
+    nvmeFlushMbps: latestNvmeMbps,
+    activeTransferByDrive: activeByDrive,
+  });
 }
 
 export function getVaultSummary() {
@@ -276,12 +522,15 @@ export function getVaultSummary() {
   const savedBytes = Math.max(0, logicalBytes - compressedBytes);
   const ratio = compressedBytes > 0 ? Number((logicalBytes / compressedBytes).toFixed(2)) : 1;
   const ramCapacityBytes = engineSettings.ramCapacityMb * 1024 * 1024;
+  const connectedDrives = getConnectedDrivesSnapshot();
 
   return {
     mountPoint: 'Y:\\',
     unixMountPoint: '~/Your-Byte',
     volumeLabel: 'Your Byte',
     files,
+    connectedDrives,
+    activeTransfers: [...activeTransfers],
     vaultStats: {
       totalFiles: files.length,
       logicalBytes,
@@ -314,6 +563,7 @@ export function stageSimulatedDownload(params: {
   source: string;
   autoRoute?: boolean;
   seedPattern?: string;
+  targetDriveId?: string;
 }): { ok: true; file: VirtualFileEntry } | { ok: false; error: string } {
   const rawInput = params.autoRoute ? resolveAutoRoutedPath(params.virtualPath) : params.virtualPath;
   const parsed = sanitizeVirtualPath(rawInput);
@@ -328,10 +578,37 @@ export function stageSimulatedDownload(params: {
   latestRamMbps = Math.round(3800 + Math.random() * 1400);
   latestNvmeMbps = Math.round(1750 + Math.random() * 550);
 
-  const sampleBuf = Buffer.from(String(params.seedPattern || parsed.value).repeat(2048));
-  const file = commitVirtualFile(parsed.value, sampleBuf, logicalBytes, params.source, true);
+  const drives = getConnectedDrivesSnapshot();
+  const chosenDrive =
+    drives.find((d) => d.id === params.targetDriveId) ?? drives[0];
 
-  ramUsedBytes = Math.max(128 * 1024 * 1024, Math.round(ramUsedBytes * 0.42));
+  const sampleBuf = Buffer.from(String(params.seedPattern || parsed.value).repeat(2048));
+  const file = commitVirtualFile(
+    parsed.value,
+    sampleBuf,
+    logicalBytes,
+    params.source,
+    true,
+    chosenDrive.id,
+  );
+
+  startActiveProgressJob({
+    fileName: file.name,
+    virtualPath: file.path,
+    formatCategory: file.formatCategory,
+    extension: file.extension,
+    targetDriveId: chosenDrive.id,
+    targetDriveName: `${chosenDrive.vendor} ${chosenDrive.model}`,
+    totalBytes: logicalBytes,
+    speedMbps: chosenDrive.writeSpeedMbps,
+    onComplete: () => {
+      if (chosenDrive.driveType !== 'VIRTUAL') {
+        file.syncState = 'SyncedExternal';
+      }
+      ramUsedBytes = Math.max(128 * 1024 * 1024, Math.round(ramUsedBytes * 0.42));
+    },
+  });
+
   throughputHistory.push({
     timestamp: new Date().toTimeString().slice(0, 8),
     ramWriteMbps: latestRamMbps,
@@ -340,7 +617,11 @@ export function stageSimulatedDownload(params: {
   });
   if (throughputHistory.length > 12) throughputHistory.shift();
 
-  recordLog('Staged', file.path, `${sizeMb} MiB compressed at ${file.compressionRatio}x`);
+  recordLog(
+    'Staged',
+    file.path,
+    `${sizeMb} MiB (${file.formatCategory}) staged to ${chosenDrive.vendor}`,
+  );
   return { ok: true, file };
 }
 
@@ -348,19 +629,50 @@ export function stageUploadedBinary(
   rawPath: string,
   payload: Buffer,
   autoRoute: boolean,
+  targetDriveId = 'yourbyte-virtual-drive',
 ): { ok: true; file: VirtualFileEntry } | { ok: false; error: string } {
   const target = autoRoute ? resolveAutoRoutedPath(rawPath) : rawPath;
   const parsed = sanitizeVirtualPath(target);
   if (!parsed.ok) return parsed;
 
-  const file = commitVirtualFile(parsed.value, payload, null, 'Browser · Real Binary Upload', true);
-  recordLog('Uploaded', file.path, `${payload.length.toLocaleString()} bytes SHA-256 verified`);
+  const drives = getConnectedDrivesSnapshot();
+  const chosenDrive = drives.find((d) => d.id === targetDriveId) ?? drives[0];
+  const file = commitVirtualFile(
+    parsed.value,
+    payload,
+    null,
+    'Browser · Local File Upload',
+    true,
+    chosenDrive.id,
+  );
+
+  startActiveProgressJob({
+    fileName: file.name,
+    virtualPath: file.path,
+    formatCategory: file.formatCategory,
+    extension: file.extension,
+    targetDriveId: chosenDrive.id,
+    targetDriveName: `${chosenDrive.vendor} ${chosenDrive.model}`,
+    totalBytes: Math.max(1, payload.length),
+    speedMbps: chosenDrive.writeSpeedMbps,
+    onComplete: () => {
+      if (chosenDrive.driveType !== 'VIRTUAL') {
+        file.syncState = 'SyncedExternal';
+      }
+    },
+  });
+
+  recordLog(
+    'Uploaded',
+    file.path,
+    `${payload.length.toLocaleString()} bytes (${file.formatCategory}) SHA-256 verified`,
+  );
   return { ok: true, file };
 }
 
 export function readVerifiedFileForDownload(
   rawPath: string,
-): { ok: true; name: string; data: Buffer } | { ok: false; status: number; error: string } {
+): { ok: true; name: string; mimeType: string; data: Buffer } | { ok: false; status: number; error: string } {
   const parsed = sanitizeVirtualPath(rawPath);
   if (!parsed.ok) return { ok: false, status: 400, error: parsed.error };
 
@@ -381,7 +693,117 @@ export function readVerifiedFileForDownload(
     buffers.push(decompressed);
   }
 
-  return { ok: true, name: entry.name, data: Buffer.concat(buffers) };
+  return { ok: true, name: entry.name, mimeType: entry.mimeType, data: Buffer.concat(buffers) };
+}
+
+function buildHexDump(slice: Buffer): string {
+  const hexLines: string[] = [];
+  for (let off = 0; off < slice.length; off += 16) {
+    const row = slice.subarray(off, off + 16);
+    const hex = Array.from(row)
+      .map((b) => b.toString(16).padStart(2, '0'))
+      .join(' ')
+      .padEnd(47, ' ');
+    const ascii = Array.from(row)
+      .map((b) => (b >= 32 && b <= 126 ? String.fromCharCode(b) : '.'))
+      .join('');
+    hexLines.push(`${off.toString(16).padStart(8, '0')}  ${hex}  |${ascii}|`);
+  }
+  return hexLines.join('\n');
+}
+
+export function readFilePreview(rawPath: string):
+  | {
+      ok: true;
+      previewKind: 'text' | 'image' | 'hex';
+      mimeType: string;
+      formatCategory: FileFormatCategory;
+      magicSignature: string;
+      textPreview?: string;
+      dataUrl?: string;
+      hexPreview: string;
+      truncated: boolean;
+      totalBytes: number;
+    }
+  | { ok: false; status: number; error: string } {
+  const parsed = sanitizeVirtualPath(rawPath);
+  if (!parsed.ok) return { ok: false, status: 400, error: parsed.error };
+
+  const meta = fileStore.get(parsed.value);
+  if (!meta) return { ok: false, status: 404, error: 'Virtual file not found.' };
+
+  if (meta.chunkIds.length === 0) {
+    const descriptor = `YourByte Virtual Volume Descriptor\nPath: ${meta.path}\nFormat: .${meta.extension} (${meta.formatCategory})\nMIME: ${meta.mimeType}\nSignature: ${meta.magicSignature}\nLogical Size: ${meta.logicalBytes.toLocaleString()} bytes\n`;
+    const buf = Buffer.from(descriptor, 'utf8');
+    return {
+      ok: true,
+      previewKind: 'hex',
+      mimeType: meta.mimeType,
+      formatCategory: meta.formatCategory,
+      magicSignature: meta.magicSignature,
+      hexPreview: buildHexDump(buf),
+      truncated: true,
+      totalBytes: meta.logicalBytes,
+    };
+  }
+
+  const verified = readVerifiedFileForDownload(rawPath);
+  if (!verified.ok) return verified;
+
+  const sample = verified.data.subarray(0, 2048);
+  const hexPreview = buildHexDump(verified.data.subarray(0, 256));
+
+  if (
+    verified.mimeType.startsWith('image/') &&
+    verified.mimeType !== 'image/svg+xml' &&
+    verified.data.length <= 4 * 1024 * 1024
+  ) {
+    return {
+      ok: true,
+      previewKind: 'image',
+      mimeType: verified.mimeType,
+      formatCategory: meta.formatCategory,
+      magicSignature: meta.magicSignature,
+      dataUrl: `data:${verified.mimeType};base64,${verified.data.toString('base64')}`,
+      hexPreview,
+      truncated: false,
+      totalBytes: verified.data.length,
+    };
+  }
+
+  const isPrintableText =
+    verified.mimeType.startsWith('text/') ||
+    verified.mimeType === 'application/json' ||
+    verified.mimeType === 'application/yaml' ||
+    verified.mimeType === 'application/toml' ||
+    verified.mimeType === 'application/sql' ||
+    verified.mimeType === 'image/svg+xml' ||
+    sample.every((b) => b === 9 || b === 10 || b === 13 || (b >= 32 && b <= 126));
+
+  if (isPrintableText) {
+    return {
+      ok: true,
+      previewKind: 'text',
+      mimeType: verified.mimeType,
+      formatCategory: meta.formatCategory,
+      magicSignature: meta.magicSignature,
+      textPreview: verified.data.subarray(0, 4096).toString('utf8'),
+      hexPreview,
+      truncated: verified.data.length > 4096,
+      totalBytes: verified.data.length,
+    };
+  }
+
+  return {
+    ok: true,
+    previewKind: 'hex',
+    mimeType: verified.mimeType,
+    formatCategory: meta.formatCategory,
+    magicSignature: meta.magicSignature,
+    hexPreview,
+    truncated: verified.data.length > 256,
+    totalBytes: verified.data.length,
+  };
 }
 
 export function renameOrMoveVirtualFile(
@@ -462,7 +884,7 @@ export function updateEngineSettings(input: Partial<EngineSettings>): EngineSett
   return engineSettings;
 }
 
-export function runBurstBenchmark() {
+export function runBurstBenchmark(driveId?: string) {
   const testPayload = Buffer.alloc(4 * 1024 * 1024, 0x5a);
   const startNs = process.hrtime.bigint();
   const digest = crypto.createHash('sha256').update(testPayload).digest('hex');
@@ -472,6 +894,21 @@ export function runBurstBenchmark() {
   const measuredMbps = Math.round((testPayload.length / (1024 * 1024)) / (elapsedMs / 1000));
   latestRamMbps = Math.max(measuredMbps, 3200);
   latestNvmeMbps = Math.round(latestRamMbps * 0.48);
+
+  if (driveId) {
+    const drives = getConnectedDrivesSnapshot();
+    const target = drives.find((d) => d.id === driveId);
+    if (target) {
+      const cap =
+        target.driveType === 'HDD'
+          ? { r: 220, w: 195 }
+          : target.driveType === 'USB_FLASH'
+          ? { r: 440, w: 375 }
+          : { r: Math.min(6800, measuredMbps + 900), w: Math.min(5400, measuredMbps) };
+      updateDriveSpeedStats(driveId, cap.r, cap.w);
+      recordLog('Drive', target.deviceId, `Benchmarked ${target.vendor} ${target.model}: ${cap.r} MB/s read / ${cap.w} MB/s write`);
+    }
+  }
 
   const ramCapacityBytes = engineSettings.ramCapacityMb * 1024 * 1024;
   throughputHistory.push({
@@ -494,6 +931,30 @@ export function runBurstBenchmark() {
     compressedBytes: compressed.length,
     digest,
   };
+}
+
+export function connectNewDrive(input: {
+  vendor: string;
+  model: string;
+  driveType: DriveType;
+  capacityGb: number;
+  mountPath?: string;
+}) {
+  const res = attachCustomDrive(input);
+  if (res.ok) {
+    recordLog(
+      'Drive',
+      res.drive.deviceId,
+      `Connected ${res.drive.driveType}: ${res.drive.vendor} ${res.drive.model}`,
+    );
+  }
+  return res;
+}
+
+export function disconnectDrive(id: string) {
+  const ok = detachCustomDrive(id);
+  if (ok) recordLog('Drive', id, 'Safely ejected storage device');
+  return ok;
 }
 
 export function updateSyncConfig(body: Partial<SyncTargetConfig>): { ok: true } | { ok: false; error: string } {
@@ -530,17 +991,41 @@ export function updateSyncConfig(body: Partial<SyncTargetConfig>): { ok: true } 
   return { ok: true };
 }
 
-export function flushSyncQueue(): { ok: true; flushedCount: number } | { ok: false; error: string } {
-  if (syncConfig.mode === 'local_only') {
-    return { ok: false, error: 'Select an external USB or S3 target to flush cold files.' };
+export function flushSyncQueue(targetDriveId?: string): { ok: true; flushedCount: number } | { ok: false; error: string } {
+  if (syncConfig.mode === 'local_only' && !targetDriveId) {
+    return { ok: false, error: 'Select an external USB, HDD, or S3 target to flush cold files.' };
   }
+
+  const drives = getConnectedDrivesSnapshot();
+  const targetDrive =
+    drives.find((d) => d.id === targetDriveId) ??
+    drives.find((d) => d.driveType === 'USB_FLASH' || d.driveType === 'HDD') ??
+    drives[0];
+
   let flushedCount = 0;
   for (const entry of fileStore.values()) {
     if (entry.syncState !== 'SyncedExternal') {
-      entry.syncState = 'SyncedExternal';
       flushedCount += 1;
+      startActiveProgressJob({
+        fileName: entry.name,
+        virtualPath: entry.path,
+        formatCategory: entry.formatCategory,
+        extension: entry.extension,
+        targetDriveId: targetDrive.id,
+        targetDriveName: `${targetDrive.vendor} ${targetDrive.model}`,
+        totalBytes: entry.logicalBytes,
+        speedMbps: targetDrive.writeSpeedMbps,
+        onComplete: () => {
+          entry.syncState = 'SyncedExternal';
+          entry.targetDriveId = targetDrive.id;
+        },
+      });
     }
   }
-  recordLog('Synced', syncConfig.mode, `Flushed ${flushedCount} pending virtual files to ${syncConfig.mode}`);
+  recordLog(
+    'Synced',
+    targetDrive.deviceId,
+    `Queued ${flushedCount} files for sync to ${targetDrive.vendor} ${targetDrive.model}`,
+  );
   return { ok: true, flushedCount };
 }

@@ -1,5 +1,8 @@
 import type {
+  ConnectedDrive,
+  DriveType,
   EngineSettings,
+  FilePreviewResponse,
   SyncTargetConfig,
   VaultStateResponse,
   VirtualFileEntry,
@@ -18,11 +21,61 @@ export async function fetchVaultState(): Promise<VaultStateResponse> {
   return parseJsonOrThrow<VaultStateResponse>(res);
 }
 
+export async function fetchConnectedDrives(): Promise<{
+  drives: ConnectedDrive[];
+  state: VaultStateResponse;
+}> {
+  const res = await fetch('/api/drives');
+  return parseJsonOrThrow(res);
+}
+
+export async function rescanConnectedDrives(): Promise<{
+  drives: ConnectedDrive[];
+  state: VaultStateResponse;
+}> {
+  const res = await fetch('/api/drives/rescan', { method: 'POST' });
+  return parseJsonOrThrow(res);
+}
+
+export async function attachConnectedDrive(payload: {
+  vendor: string;
+  model: string;
+  driveType: DriveType;
+  capacityGb: number;
+  mountPath?: string;
+}): Promise<{ drive: ConnectedDrive; state: VaultStateResponse }> {
+  const res = await fetch('/api/drives/attach', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  return parseJsonOrThrow(res);
+}
+
+export async function detachConnectedDrive(id: string): Promise<{ state: VaultStateResponse }> {
+  const res = await fetch(`/api/drives/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  return parseJsonOrThrow(res);
+}
+
+export async function benchmarkConnectedDrive(id: string): Promise<{
+  benchmark: { elapsedMs: number; measuredMbps: number; compressedBytes: number; digest: string };
+  state: VaultStateResponse;
+}> {
+  const res = await fetch(`/api/drives/${encodeURIComponent(id)}/benchmark`, { method: 'POST' });
+  return parseJsonOrThrow(res);
+}
+
+export async function fetchFilePreview(vpath: string): Promise<FilePreviewResponse> {
+  const res = await fetch(`/api/vault/preview?path=${encodeURIComponent(vpath)}`);
+  return parseJsonOrThrow<FilePreviewResponse>(res);
+}
+
 export async function stageDownload(payload: {
   virtualPath: string;
   simulatedSizeMb: number;
   source: string;
   autoRoute: boolean;
+  targetDriveId?: string;
 }): Promise<{ file: VirtualFileEntry; state: VaultStateResponse }> {
   const res = await fetch('/api/vault/stage', {
     method: 'POST',
@@ -36,15 +89,20 @@ export async function uploadLocalFile(
   virtualPath: string,
   file: File,
   autoRoute: boolean,
+  targetDriveId?: string,
 ): Promise<{ file: VirtualFileEntry; state: VaultStateResponse }> {
   const buffer = await file.arrayBuffer();
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/octet-stream',
+    'X-Virtual-Path': virtualPath,
+    'X-Auto-Route': String(autoRoute),
+  };
+  if (targetDriveId) {
+    headers['X-Target-Drive'] = targetDriveId;
+  }
   const res = await fetch('/api/vault/upload', {
     method: 'POST',
-    headers: {
-      'Content-Type': 'application/octet-stream',
-      'X-Virtual-Path': virtualPath,
-      'X-Auto-Route': String(autoRoute),
-    },
+    headers,
     body: buffer,
   });
   return parseJsonOrThrow(res);
@@ -122,10 +180,14 @@ export async function saveSyncConfig(
   return parseJsonOrThrow(res);
 }
 
-export async function flushSyncQueue(): Promise<{
+export async function flushSyncQueue(targetDriveId?: string): Promise<{
   flushedCount: number;
   state: VaultStateResponse;
 }> {
-  const res = await fetch('/api/vault/sync-now', { method: 'POST' });
+  const res = await fetch('/api/vault/sync-now', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(targetDriveId ? { targetDriveId } : {}),
+  });
   return parseJsonOrThrow(res);
 }

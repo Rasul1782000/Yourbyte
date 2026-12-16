@@ -1,8 +1,13 @@
 import React from 'react';
 import { motion } from 'motion/react';
-import { Activity, Check, Copy, HardDrive, Moon, Sun, X } from 'lucide-react';
+import { Check, Copy, Moon, Sun, X } from 'lucide-react';
 import type { AppRoute } from '../types/yourbyte';
 import { BrandLogo } from './BrandLogo';
+import {
+  type Icon3DProps,
+  Icon3DPipelineStream,
+  Icon3DVirtualDrive,
+} from './Vector3DIcons';
 
 export type OsMountMode = 'windows' | 'unix';
 
@@ -23,10 +28,10 @@ interface SidebarNavProps {
 const NAV_ITEMS: Array<{
   route: AppRoute;
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
+  icon: React.FC<Icon3DProps>;
 }> = [
-  { route: '/', label: 'Virtual Drive', icon: HardDrive },
-  { route: '/pipeline', label: 'Pipeline & Cache', icon: Activity },
+  { route: '/', label: 'Virtual Drive', icon: Icon3DVirtualDrive },
+  { route: '/pipeline', label: 'Pipeline & Cache', icon: Icon3DPipelineStream },
 ];
 
 export const SidebarNav: React.FC<SidebarNavProps> = ({
@@ -132,7 +137,7 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
                     className="absolute inset-0 rounded-md bg-blue-50 dark:bg-blue-950/60"
                   />
                 )}
-                <Icon className="w-4 h-4 shrink-0 relative z-10" />
+                <Icon size={20} className="relative z-10" />
                 <span className="relative z-10">{item.label}</span>
               </a>
             );

@@ -13,13 +13,19 @@ import {
   Trash2,
 } from 'lucide-react';
 import { VaultStageCanvas } from '../three/VaultStageCanvas';
-import type { TierId } from '../three/models';
 import type {
   EngineSettings,
   SyncTargetConfig,
   VaultStateResponse,
 } from '../types/yourbyte';
 import { formatBytes } from '../types/yourbyte';
+import { ActiveTransfersBar } from './ActiveTransfersBar';
+import {
+  Icon3DPipelineStream,
+  Icon3DSsdDrive,
+  Icon3DUsbFlash,
+  Icon3DVirtualDrive,
+} from './Vector3DIcons';
 
 interface PipelineViewProps {
   state: VaultStateResponse;
@@ -40,7 +46,7 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
   onAddRule,
   onDeleteRule,
 }) => {
-  const [selectedTier, setSelectedTier] = useState<TierId | null>(null);
+  const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [draft, setDraft] = useState<SyncTargetConfig>(state.syncConfig);
   const [settingsDraft, setSettingsDraft] = useState<EngineSettings>(state.engineSettings);
   const [newExt, setNewExt] = useState('');
@@ -125,36 +131,40 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
         transition={{ duration: 0.24 }}
       >
         <VaultStageCanvas
+          drives={state.connectedDrives}
+          activeTransfers={state.activeTransfers}
+          selectedDriveId={selectedDriveId}
+          onSelectDrive={setSelectedDriveId}
           ramUtilizationPct={ramPct}
           ramWriteMbps={state.cacheTelemetry.ramWriteMbps}
-          nvmeFlushMbps={state.cacheTelemetry.nvmeFlushMbps}
           compressionRatio={state.vaultStats.compressionRatio}
-          totalFiles={state.vaultStats.totalFiles}
-          syncMode={state.syncConfig.mode}
-          selectedTier={selectedTier}
-          onSelectTier={setSelectedTier}
           heightClassName="h-[340px] lg:h-[400px]"
         />
       </motion.section>
+
+      <ActiveTransfersBar jobs={state.activeTransfers} />
 
       {/* Tier 1 / Tier 2 / Tier 3 Interactive Telemetry Cards */}
       <section className="grid grid-cols-1 lg:grid-cols-3 gap-4 items-stretch">
         <motion.div
           whileHover={{ y: -2 }}
-          onClick={() => setSelectedTier('ram')}
+          onClick={() => setSelectedDriveId('yourbyte-virtual-drive')}
           className={`cursor-pointer bg-white dark:bg-slate-900 border rounded-lg p-5 transition-colors flex flex-col justify-between ${
-            selectedTier === 'ram'
+            selectedDriveId === 'yourbyte-virtual-drive'
               ? 'border-blue-600 ring-1 ring-blue-600/30'
               : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
           }`}
         >
           <div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Tier 1 · Hot RAM Ring Buffer
-              </span>
+              <div className="flex items-center gap-2 min-w-0">
+                <Icon3DVirtualDrive size={28} />
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Tier 1 · Hot RAM Ring Buffer
+                </span>
+              </div>
               <span
-                className={`text-xs font-medium ${
+                className={`text-xs font-medium shrink-0 ${
                   state.cacheTelemetry.backpressureActive
                     ? 'text-amber-600 dark:text-amber-400'
                     : 'text-emerald-600 dark:text-emerald-400'
@@ -187,19 +197,21 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
 
         <motion.div
           whileHover={{ y: -2 }}
-          onClick={() => setSelectedTier('nvme')}
-          className={`cursor-pointer bg-white dark:bg-slate-900 border rounded-lg p-5 transition-colors flex flex-col justify-between ${
-            selectedTier === 'nvme'
-              ? 'border-emerald-600 ring-1 ring-emerald-600/30'
-              : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-          }`}
+          onClick={() => {
+            const ssd = state.connectedDrives.find((d) => d.driveType === 'SSD');
+            if (ssd) setSelectedDriveId(ssd.id);
+          }}
+          className="cursor-pointer bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-lg p-5 transition-colors flex flex-col justify-between"
         >
           <div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Tier 2 · NVMe Vault (redb + zstd)
-              </span>
-              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 font-mono tabular-nums">
+              <div className="flex items-center gap-2 min-w-0">
+                <Icon3DSsdDrive size={28} />
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Tier 2 · NVMe Vault (redb + zstd)
+                </span>
+              </div>
+              <span className="text-xs font-medium text-slate-700 dark:text-slate-300 font-mono tabular-nums shrink-0">
                 {state.vaultStats.compressionRatio}x Ratio
               </span>
             </div>
@@ -238,19 +250,23 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
 
         <motion.div
           whileHover={{ y: -2 }}
-          onClick={() => setSelectedTier('cold')}
-          className={`cursor-pointer bg-white dark:bg-slate-900 border rounded-lg p-5 transition-colors flex flex-col justify-between ${
-            selectedTier === 'cold'
-              ? 'border-amber-500 ring-1 ring-amber-500/30'
-              : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
-          }`}
+          onClick={() => {
+            const ext = state.connectedDrives.find(
+              (d) => d.driveType === 'USB_FLASH' || d.driveType === 'HDD',
+            );
+            if (ext) setSelectedDriveId(ext.id);
+          }}
+          className="cursor-pointer bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700 rounded-lg p-5 transition-colors flex flex-col justify-between"
         >
           <div>
             <div className="flex items-center justify-between gap-2">
-              <span className="text-xs font-medium text-slate-500 dark:text-slate-400">
-                Tier 3 · Asynchronous Cold Target
-              </span>
-              <span className="text-xs font-medium text-blue-600 dark:text-blue-400">
+              <div className="flex items-center gap-2 min-w-0">
+                <Icon3DUsbFlash size={28} />
+                <span className="text-xs font-medium text-slate-500 dark:text-slate-400 truncate">
+                  Tier 3 · Asynchronous Cold Target
+                </span>
+              </div>
+              <span className="text-xs font-medium text-blue-600 dark:text-blue-400 shrink-0">
                 OpenDAL Worker
               </span>
             </div>
@@ -291,13 +307,16 @@ export const PipelineView: React.FC<PipelineViewProps> = ({
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5">
           <div className="flex flex-wrap items-center justify-between gap-4 pb-4 border-b border-slate-200 dark:border-slate-800">
-            <div>
-              <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
-                Write Stream &amp; NVMe Flush Throughput
-              </h2>
-              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Run a live 4 MiB burst benchmark to measure real compression and SHA-256 throughput.
-              </p>
+            <div className="flex items-center gap-2.5">
+              <Icon3DPipelineStream size={28} />
+              <div>
+                <h2 className="text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Write Stream &amp; NVMe Flush Throughput
+                </h2>
+                <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                  Run a live 4 MiB burst benchmark to measure real compression and SHA-256 throughput.
+                </p>
+              </div>
             </div>
             <button
               type="button"

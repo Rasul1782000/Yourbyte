@@ -1,27 +1,30 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  Archive,
   ArrowRightLeft,
-  Box,
   Check,
   ChevronDown,
   ChevronUp,
   Copy,
   Download,
-  Film,
-  Folder,
-  Gamepad2,
   Search,
   Trash2,
   UploadCloud,
   X,
 } from 'lucide-react';
-import { getVerifiedDownloadUrl } from '../api/vaultClient';
+import { fetchFilePreview, getVerifiedDownloadUrl } from '../api/vaultClient';
 import { VaultStageCanvas } from '../three/VaultStageCanvas';
-import type { TierId } from '../three/models';
-import type { VaultStateResponse, VirtualFileEntry, VirtualFolder } from '../types/yourbyte';
+import type {
+  DriveType,
+  FilePreviewResponse,
+  VaultStateResponse,
+  VirtualFileEntry,
+  VirtualFolder,
+} from '../types/yourbyte';
 import { formatBytes, formatSyncLabel } from '../types/yourbyte';
+import { ActiveTransfersBar } from './ActiveTransfersBar';
+import { ConnectedDrivesPanel } from './ConnectedDrivesPanel';
+import { Icon3DCubeStage, Icon3DFileFormat, Icon3DFolder } from './Vector3DIcons';
 
 interface DriveExplorerViewProps {
   state: VaultStateResponse;
@@ -32,6 +35,8 @@ interface DriveExplorerViewProps {
   onSearchChange: (q: string) => void;
   selectedFile: VirtualFileEntry | null;
   onSelectFile: (file: VirtualFileEntry | null) => void;
+  selectedDriveId: string | null;
+  onSelectDrive: (driveId: string | null) => void;
   activeMountRoot: string;
   browserDownloadPath: string;
   osMode: 'windows' | 'unix';
@@ -39,6 +44,17 @@ interface DriveExplorerViewProps {
   onDropFiles: (files: FileList) => Promise<void>;
   onDeleteFile: (vpath: string) => Promise<void>;
   onMoveFile: (fromPath: string, toPath: string) => Promise<string | null>;
+  onRescanDrives: () => Promise<void>;
+  onAttachDrive: (payload: {
+    vendor: string;
+    model: string;
+    driveType: DriveType;
+    capacityGb: number;
+    mountPath?: string;
+  }) => Promise<string | null>;
+  onDetachDrive: (id: string) => Promise<void>;
+  onBenchmarkDrive: (id: string) => Promise<void>;
+  onSyncToDrive: (id: string) => Promise<void>;
 }
 
 const FOLDERS: VirtualFolder[] = ['All', '/Downloads', '/Videos', '/Games', '/Archives'];
@@ -46,43 +62,12 @@ const FOLDERS: VirtualFolder[] = ['All', '/Downloads', '/Videos', '/Games', '/Ar
 const FOLDER_CARDS: Array<{
   folder: '/Downloads' | '/Videos' | '/Games' | '/Archives';
   label: string;
-  icon: React.ComponentType<{ className?: string }>;
-  accentBg: string;
-  accentText: string;
 }> = [
-  {
-    folder: '/Downloads',
-    label: 'Downloads',
-    icon: Download,
-    accentBg: 'bg-blue-50 dark:bg-blue-950/60',
-    accentText: 'text-blue-600 dark:text-blue-400',
-  },
-  {
-    folder: '/Videos',
-    label: 'Videos',
-    icon: Film,
-    accentBg: 'bg-indigo-50 dark:bg-indigo-950/60',
-    accentText: 'text-indigo-600 dark:text-indigo-400',
-  },
-  {
-    folder: '/Games',
-    label: 'Games',
-    icon: Gamepad2,
-    accentBg: 'bg-emerald-50 dark:bg-emerald-950/60',
-    accentText: 'text-emerald-600 dark:text-emerald-400',
-  },
-  {
-    folder: '/Archives',
-    label: 'Archives',
-    icon: Archive,
-    accentBg: 'bg-amber-50 dark:bg-amber-950/60',
-    accentText: 'text-amber-600 dark:text-amber-400',
-  },
+  { folder: '/Downloads', label: 'Downloads' },
+  { folder: '/Videos', label: 'Videos' },
+  { folder: '/Games', label: 'Games' },
+  { folder: '/Archives', label: 'Archives' },
 ];
-
-function getFolderMeta(folder: VirtualFileEntry['folder']) {
-  return FOLDER_CARDS.find((c) => c.folder === folder) ?? FOLDER_CARDS[0];
-}
 
 export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
   state,
@@ -93,6 +78,8 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
   onSearchChange,
   selectedFile,
   onSelectFile,
+  selectedDriveId,
+  onSelectDrive,
   activeMountRoot,
   browserDownloadPath,
   osMode,
@@ -100,6 +87,11 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
   onDropFiles,
   onDeleteFile,
   onMoveFile,
+  onRescanDrives,
+  onAttachDrive,
+  onDetachDrive,
+  onBenchmarkDrive,
+  onSyncToDrive,
 }) => {
   const [moveDraft, setMoveDraft] = useState('');
   const [moveError, setMoveError] = useState<string | null>(null);
@@ -107,13 +99,33 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
   const [dragActive, setDragActive] = useState(false);
   const [copiedBrowserPath, setCopiedBrowserPath] = useState(false);
   const [show3DStage, setShow3DStage] = useState(true);
-  const [selectedTier, setSelectedTier] = useState<TierId | null>(null);
+  const [preview, setPreview] = useState<FilePreviewResponse | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
 
   useEffect(() => {
-    if (selectedFile) {
-      setMoveDraft(selectedFile.path);
-      setMoveError(null);
+    if (!selectedFile) {
+      setPreview(null);
+      return;
     }
+    setMoveDraft(selectedFile.path);
+    setMoveError(null);
+
+    let cancelled = false;
+    setPreviewLoading(true);
+    fetchFilePreview(selectedFile.path)
+      .then((res) => {
+        if (!cancelled) setPreview(res);
+      })
+      .catch(() => {
+        if (!cancelled) setPreview(null);
+      })
+      .finally(() => {
+        if (!cancelled) setPreviewLoading(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [selectedFile]);
 
   const folderSummaries = useMemo(() => {
@@ -130,8 +142,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
     });
   }, [state.files]);
 
-  const { logicalBytes, compressedBytes, savedBytes, compressionRatio, totalFiles } =
-    state.vaultStats;
+  const { logicalBytes, compressedBytes, savedBytes, compressionRatio } = state.vaultStats;
   const compressedPct =
     logicalBytes > 0 ? Math.min(100, Math.round((compressedBytes / logicalBytes) * 100)) : 0;
   const savedPct = Math.max(0, 100 - compressedPct);
@@ -169,21 +180,25 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
     }
   };
 
+  const selectedDriveLabel = useMemo(() => {
+    if (!selectedFile) return 'Your Byte Virtual Drive';
+    const d = state.connectedDrives.find((drv) => drv.id === selectedFile.targetDriveId);
+    return d ? `${d.vendor} ${d.model} (${d.deviceId})` : selectedFile.targetDriveId;
+  }, [selectedFile, state.connectedDrives]);
+
   return (
     <div className="space-y-6">
-      {/* Interactive Three.js 3D Storage Pipeline Panel */}
+      {/* Interactive Three.js 3D Connected Drives & Storage Vision */}
       <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
         <div className="px-4 py-3 flex items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-7 h-7 rounded-md bg-blue-50 dark:bg-blue-950/60 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
-              <Box className="w-4 h-4" />
-            </div>
+            <Icon3DCubeStage size={32} />
             <div className="min-w-0">
               <h2 className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                Interactive 3D Virtual Drive &amp; Cache Topology
+                Interactive 3D Connected Drives &amp; Hardware Vision
               </h2>
               <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                Drag to orbit, scroll to zoom, or click a hardware node to inspect RAM, NVMe, and Cold Sync flow
+                Inspect each SSD, HDD, USB Flash, and Virtual Drive with Device ID, Vendor, Capacity, R/W Speed, and live packet flow
               </p>
             </div>
           </div>
@@ -216,25 +231,38 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
               className="p-3 bg-slate-50/70 dark:bg-slate-950/50"
             >
               <VaultStageCanvas
+                drives={state.connectedDrives}
+                activeTransfers={state.activeTransfers}
+                selectedDriveId={selectedDriveId}
+                onSelectDrive={onSelectDrive}
                 ramUtilizationPct={ramPct}
                 ramWriteMbps={state.cacheTelemetry.ramWriteMbps}
-                nvmeFlushMbps={state.cacheTelemetry.nvmeFlushMbps}
                 compressionRatio={compressionRatio}
-                totalFiles={totalFiles}
-                syncMode={state.syncConfig.mode}
-                selectedTier={selectedTier}
-                onSelectTier={setSelectedTier}
-                heightClassName="h-[290px] sm:h-[330px]"
+                heightClassName="h-[310px] sm:h-[360px]"
               />
             </motion.div>
           )}
         </AnimatePresence>
       </section>
 
+      {/* Live Active Progress Tracker */}
+      <ActiveTransfersBar jobs={state.activeTransfers} />
+
+      {/* Connected Drives Inventory (SSD, HDD, USB Flash, Virtual) */}
+      <ConnectedDrivesPanel
+        drives={state.connectedDrives}
+        selectedDriveId={selectedDriveId}
+        onSelectDrive={(id) => onSelectDrive(id)}
+        onRescanDrives={onRescanDrives}
+        onAttachDrive={onAttachDrive}
+        onDetachDrive={onDetachDrive}
+        onBenchmarkDrive={onBenchmarkDrive}
+        onSyncToDrive={onSyncToDrive}
+      />
+
       {/* Equal-Height Aligned Virtual Folder Jump Cards */}
       <section className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 items-stretch">
         {folderSummaries.map((card, idx) => {
-          const Icon = card.icon;
           const active = folderFilter === card.folder;
           return (
             <motion.button
@@ -254,11 +282,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
             >
               <div className="flex items-center justify-between gap-3 w-full">
                 <div className="flex items-center gap-2.5 min-w-0">
-                  <div
-                    className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${card.accentBg}`}
-                  >
-                    <Icon className={`w-4 h-4 ${card.accentText}`} />
-                  </div>
+                  <Icon3DFolder folder={card.folder} size={38} />
                   <div className="min-w-0">
                     <span className="block text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
                       {card.label}
@@ -303,14 +327,12 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
               initial={{ width: 0 }}
               animate={{ width: `${compressedPct}%` }}
               transition={{ duration: 0.4, ease: 'easeOut' }}
-              title={`Compressed Vault: ${formatBytes(compressedBytes)}`}
             />
             <motion.div
               className="h-full bg-emerald-500/30"
               initial={{ width: 0 }}
               animate={{ width: `${savedPct}%` }}
               transition={{ duration: 0.4, ease: 'easeOut' }}
-              title={`Reclaimed Space: ${formatBytes(savedBytes)}`}
             />
           </div>
           <div className="flex items-center justify-between text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
@@ -353,7 +375,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
         </div>
       </section>
 
-      {/* Drag & Drop Local File Dropzone + Strictly Aligned File Explorer Table */}
+      {/* Drag & Drop Any File Format + File Explorer & Format Inspector */}
       <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         <div
           onDragOver={(e) => {
@@ -363,7 +385,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
           onDragLeave={() => setDragActive(false)}
           onDrop={handleDrop}
           className={`${
-            selectedFile ? 'lg:col-span-8' : 'lg:col-span-12'
+            selectedFile ? 'lg:col-span-7' : 'lg:col-span-12'
           } bg-white dark:bg-slate-900 border rounded-lg overflow-hidden transition-colors ${
             dragActive
               ? 'border-blue-600 ring-2 ring-blue-600/20'
@@ -405,7 +427,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                   type="text"
                   value={searchQuery}
                   onChange={(e) => onSearchChange(e.target.value)}
-                  placeholder="Filter virtual files..."
+                  placeholder="Filter files or formats (iso, mp4, json)..."
                   className="w-full pl-8 pr-3 py-1.5 text-xs rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
                 />
               </div>
@@ -416,19 +438,19 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
             <div className="px-4 py-3 bg-blue-50 dark:bg-blue-950/40 border-b border-blue-200 dark:border-blue-900 flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300">
               <UploadCloud className="w-4 h-4 shrink-0" />
               <span>
-                Drop files anywhere here to compress, deduplicate, and mount inside {activeMountRoot}
+                Drop any file or format here (video, image, code, archive, binary, AI model) to stage inside {activeMountRoot}
               </span>
             </div>
           )}
 
           {filteredFiles.length === 0 ? (
             <div className="p-12 text-center">
-              <Folder className="w-8 h-8 text-slate-400 mx-auto mb-3" />
+              <Icon3DFolder folder="/Downloads" size={44} className="mx-auto mb-3" />
               <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                No virtual files in this folder
+                No virtual files matching filter
               </p>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-1">
-                Drag and drop a file here or stage a high-speed download into {activeMountRoot}.
+                Drag and drop any file format or stage a download into {activeMountRoot}.
               </p>
               <button
                 type="button"
@@ -440,22 +462,24 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
             </div>
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[740px] table-fixed text-left text-xs">
+              <table className="w-full min-w-[780px] table-fixed text-left text-xs">
                 <colgroup>
-                  <col className="w-[40%]" />
-                  <col className="w-[13%]" />
-                  <col className="w-[13%]" />
-                  <col className="w-[9%]" />
-                  <col className="w-[15%]" />
+                  <col className="w-[36%]" />
+                  <col className="w-[14%]" />
+                  <col className="w-[12%]" />
+                  <col className="w-[12%]" />
+                  <col className="w-[8%]" />
                   <col className="w-[10%]" />
+                  <col className="w-[8%]" />
                 </colgroup>
                 <thead className="bg-slate-50 dark:bg-slate-950 text-slate-500 dark:text-slate-400 border-b border-slate-200 dark:border-slate-800">
                   <tr>
-                    <th className="py-2.5 px-4 font-medium">Virtual File &amp; Folder</th>
+                    <th className="py-2.5 px-4 font-medium">Virtual File</th>
+                    <th className="py-2.5 px-3 font-medium">Format</th>
                     <th className="py-2.5 px-3 font-medium text-right">Logical</th>
-                    <th className="py-2.5 px-3 font-medium text-right">Vault (zstd)</th>
+                    <th className="py-2.5 px-3 font-medium text-right">Vault</th>
                     <th className="py-2.5 px-3 font-medium text-right">Ratio</th>
-                    <th className="py-2.5 px-3 font-medium">Sync State</th>
+                    <th className="py-2.5 px-3 font-medium">Sync</th>
                     <th className="py-2.5 px-4 font-medium text-right">Actions</th>
                   </tr>
                 </thead>
@@ -463,8 +487,6 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                   <AnimatePresence initial={false}>
                     {filteredFiles.map((file) => {
                       const isSelected = selectedFile?.path === file.path;
-                      const meta = getFolderMeta(file.folder);
-                      const FileIcon = meta.icon;
                       return (
                         <motion.tr
                           key={file.path}
@@ -482,11 +504,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                         >
                           <td className="py-3 px-4 align-middle">
                             <div className="flex items-center gap-3 min-w-0">
-                              <div
-                                className={`w-8 h-8 rounded-md flex items-center justify-center shrink-0 ${meta.accentBg}`}
-                              >
-                                <FileIcon className={`w-4 h-4 ${meta.accentText}`} />
-                              </div>
+                              <Icon3DFileFormat category={file.formatCategory} size={34} />
                               <div className="min-w-0">
                                 <div className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
                                   {file.name}
@@ -497,6 +515,14 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                               </div>
                             </div>
                           </td>
+                          <td className="py-3 px-3 align-middle">
+                            <span className="inline-block px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-semibold uppercase text-slate-700 dark:text-slate-300 mr-1.5">
+                              {file.extension}
+                            </span>
+                            <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                              {file.formatCategory}
+                            </span>
+                          </td>
                           <td className="py-3 px-3 align-middle text-right font-mono tabular-nums text-slate-700 dark:text-slate-300 whitespace-nowrap">
                             {formatBytes(file.logicalBytes)}
                           </td>
@@ -506,7 +532,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                           <td className="py-3 px-3 align-middle text-right font-mono tabular-nums text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
                             {file.compressionRatio}x
                           </td>
-                          <td className="py-3 px-3 align-middle whitespace-nowrap">
+                          <td className="py-3 px-3 align-middle whitespace-nowrap text-[11px]">
                             <span
                               className={`font-medium ${
                                 file.syncState === 'SyncedExternal'
@@ -563,18 +589,21 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
               animate={{ opacity: 1, x: 0 }}
               exit={{ opacity: 0, x: 16 }}
               transition={{ duration: 0.18, ease: 'easeOut' }}
-              className="lg:col-span-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4"
+              className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 space-y-4"
             >
               <div className="flex items-start justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
-                <div className="min-w-0">
-                  <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
-                    {selectedFile.name}
-                  </h3>
-                  <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                    {osMode === 'windows'
-                      ? `Y:${selectedFile.path.replace(/\//g, '\\')}`
-                      : `${activeMountRoot}${selectedFile.path}`}
-                  </p>
+                <div className="flex items-center gap-3 min-w-0">
+                  <Icon3DFileFormat category={selectedFile.formatCategory} size={36} />
+                  <div className="min-w-0">
+                    <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                      {selectedFile.name}
+                    </h3>
+                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                      {osMode === 'windows'
+                        ? `Y:${selectedFile.path.replace(/\//g, '\\')}`
+                        : `${activeMountRoot}${selectedFile.path}`}
+                    </p>
+                  </div>
                 </div>
                 <button
                   type="button"
@@ -588,6 +617,30 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
 
               <dl className="grid grid-cols-2 gap-3 text-xs">
                 <div>
+                  <dt className="text-slate-500 dark:text-slate-400">Format &amp; Category</dt>
+                  <dd className="font-mono font-medium text-slate-900 dark:text-slate-100 mt-0.5">
+                    .{selectedFile.extension} · {selectedFile.formatCategory}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 dark:text-slate-400">MIME Type</dt>
+                  <dd className="font-mono text-[11px] text-slate-800 dark:text-slate-200 truncate mt-0.5">
+                    {selectedFile.mimeType}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 dark:text-slate-400">Magic Signature</dt>
+                  <dd className="font-mono text-[11px] text-blue-600 dark:text-blue-400 truncate mt-0.5">
+                    {selectedFile.magicSignature}
+                  </dd>
+                </div>
+                <div>
+                  <dt className="text-slate-500 dark:text-slate-400">Target Drive</dt>
+                  <dd className="text-[11px] text-slate-800 dark:text-slate-200 truncate mt-0.5">
+                    {selectedDriveLabel}
+                  </dd>
+                </div>
+                <div>
                   <dt className="text-slate-500 dark:text-slate-400">Logical Size</dt>
                   <dd className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100 mt-0.5">
                     {formatBytes(selectedFile.logicalBytes)}
@@ -599,19 +652,47 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                     {formatBytes(selectedFile.compressedBytes)} ({selectedFile.compressionRatio}x)
                   </dd>
                 </div>
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">Ingest Source</dt>
-                  <dd className="text-slate-800 dark:text-slate-200 mt-0.5">
-                    {selectedFile.source}
-                  </dd>
-                </div>
-                <div>
-                  <dt className="text-slate-500 dark:text-slate-400">Sync Policy</dt>
-                  <dd className="text-slate-800 dark:text-slate-200 mt-0.5">
-                    {formatSyncLabel(selectedFile.syncState)}
-                  </dd>
-                </div>
               </dl>
+
+              {/* Universal Format Preview */}
+              <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-medium text-slate-700 dark:text-slate-300">
+                    Universal Format Preview
+                  </span>
+                  {preview && (
+                    <span className="font-mono text-[10px] uppercase text-slate-500 dark:text-slate-400">
+                      {preview.previewKind} mode
+                    </span>
+                  )}
+                </div>
+
+                {previewLoading ? (
+                  <div className="p-4 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-xs text-slate-500">
+                    Decoding compressed chunks...
+                  </div>
+                ) : preview ? (
+                  preview.previewKind === 'image' && preview.dataUrl ? (
+                    <div className="p-2 rounded bg-slate-950 border border-slate-800 flex items-center justify-center">
+                      <img
+                        src={preview.dataUrl}
+                        alt={selectedFile.name}
+                        className="max-h-48 rounded object-contain"
+                      />
+                    </div>
+                  ) : preview.previewKind === 'text' && preview.textPreview !== undefined ? (
+                    <pre className="p-3 rounded bg-slate-950 text-slate-200 border border-slate-800 font-mono text-[11px] leading-relaxed max-h-44 overflow-auto whitespace-pre-wrap break-all">
+                      {preview.textPreview}
+                    </pre>
+                  ) : (
+                    <pre className="p-3 rounded bg-slate-950 text-emerald-300 border border-slate-800 font-mono text-[11px] leading-relaxed max-h-44 overflow-auto">
+                      {preview.hexPreview || 'Binary header empty'}
+                    </pre>
+                  )
+                ) : (
+                  <p className="text-xs text-slate-500">Preview unavailable.</p>
+                )}
+              </div>
 
               <form
                 onSubmit={handleMoveSubmit}
@@ -642,7 +723,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
               </form>
 
               {selectedFile.downloadable && (
-                <div className="pt-2">
+                <div className="pt-1">
                   <a
                     href={getVerifiedDownloadUrl(selectedFile.path)}
                     className="w-full inline-flex items-center justify-center gap-2 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap transition-colors"
@@ -657,7 +738,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                 <p className="text-xs font-medium text-slate-700 dark:text-slate-300 mb-2">
                   Content-Addressed SHA-256 Blocks ({selectedFile.chunkIds.length})
                 </p>
-                <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                <div className="space-y-1.5 max-h-28 overflow-y-auto">
                   {selectedFile.chunkIds.map((cid, idx) => (
                     <div
                       key={`${cid}-${idx}`}

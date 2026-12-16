@@ -1,16 +1,20 @@
 import * as THREE from 'three';
+import { type ConnectedDrive, formatBytes } from '../types/yourbyte';
 
 export interface VaultMaterialLibrary {
   chassisDark: THREE.MeshPhysicalMaterial;
   brushedTitanium: THREE.MeshPhysicalMaterial;
   matteHeatsink: THREE.MeshStandardMaterial;
   copperPipe: THREE.MeshStandardMaterial;
+  goldPin: THREE.MeshStandardMaterial;
+  hddPlatter: THREE.MeshPhysicalMaterial;
+  usbBody: THREE.MeshPhysicalMaterial;
   glassShroud: THREE.MeshPhysicalMaterial;
   tier1Glow: THREE.MeshStandardMaterial;
   tier2Glow: THREE.MeshStandardMaterial;
   tier3Glow: THREE.MeshStandardMaterial;
+  usbGlow: THREE.MeshStandardMaterial;
   packetRam: THREE.MeshStandardMaterial;
-  packetNvme: THREE.MeshStandardMaterial;
   conduitPipe: THREE.MeshStandardMaterial;
   floorDeck: THREE.MeshStandardMaterial;
   contactShadow: THREE.MeshBasicMaterial;
@@ -48,6 +52,34 @@ function createBrushedMetalTexture(maxAnisotropy: number): THREE.CanvasTexture {
   return tex;
 }
 
+function createPlatterTexture(maxAnisotropy: number): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (ctx) {
+    const grad = ctx.createRadialGradient(128, 128, 16, 128, 128, 126);
+    grad.addColorStop(0, '#475569');
+    grad.addColorStop(0.35, '#cbd5e1');
+    grad.addColorStop(0.7, '#94a3b8');
+    grad.addColorStop(1, '#334155');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 256, 256);
+
+    for (let r = 24; r < 122; r += 8) {
+      ctx.beginPath();
+      ctx.arc(128, 128, r, 0, Math.PI * 2);
+      ctx.strokeStyle = r % 16 === 0 ? 'rgba(15, 23, 42, 0.28)' : 'rgba(248, 250, 252, 0.2)';
+      ctx.lineWidth = 1;
+      ctx.stroke();
+    }
+  }
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, maxAnisotropy);
+  return tex;
+}
+
 function createFloorGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
   const canvas = document.createElement('canvas');
   canvas.width = 512;
@@ -73,7 +105,7 @@ function createFloorGridTexture(maxAnisotropy: number): THREE.CanvasTexture {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(6, 6);
+  tex.repeat.set(7, 7);
   tex.anisotropy = Math.max(1, maxAnisotropy);
   return tex;
 }
@@ -96,6 +128,94 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
+export function createDriveOledTexture(
+  drive: ConnectedDrive,
+  selected: boolean,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+
+  const accent =
+    drive.driveType === 'VIRTUAL'
+      ? '#60a5fa'
+      : drive.driveType === 'SSD'
+      ? '#34d399'
+      : drive.driveType === 'HDD'
+      ? '#fbbf24'
+      : '#c084fc';
+
+  const typeLabel =
+    drive.driveType === 'USB_FLASH'
+      ? 'USB FLASH'
+      : drive.driveType === 'VIRTUAL'
+      ? 'VIRTUAL RAM'
+      : drive.driveType;
+
+  if (ctx) {
+    ctx.fillStyle = '#090f1d';
+    ctx.fillRect(0, 0, 512, 256);
+
+    ctx.strokeStyle = selected ? accent : 'rgba(148, 163, 184, 0.35)';
+    ctx.lineWidth = selected ? 6 : 3;
+    ctx.strokeRect(8, 8, 496, 240);
+
+    ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+    ctx.fillRect(12, 12, 488, 46);
+
+    ctx.fillStyle = accent;
+    ctx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(typeLabel, 24, 42);
+
+    ctx.fillStyle = '#cbd5e1';
+    ctx.textAlign = 'right';
+    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(drive.deviceId.slice(0, 20), 488, 41);
+    ctx.textAlign = 'left';
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+    ctx.fillText(`${drive.vendor} · ${drive.model}`.slice(0, 32), 24, 96);
+
+    ctx.fillStyle = '#94a3b8';
+    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.fillText(`CAP: ${formatBytes(drive.capacityBytes)}`, 24, 140);
+    ctx.fillText(`R/W: ${drive.readSpeedMbps}/${drive.writeSpeedMbps} MB/s`, 24, 174);
+
+    const barX = 24;
+    const barY = 202;
+    const barW = 464;
+    const barH = 20;
+    ctx.fillStyle = '#1e293b';
+    ctx.fillRect(barX, barY, barW, barH);
+
+    const pct =
+      drive.activeProgressPct > 0
+        ? drive.activeProgressPct
+        : drive.capacityBytes > 0
+        ? Math.round((drive.usedBytes / drive.capacityBytes) * 100)
+        : 0;
+    ctx.fillStyle = accent;
+    ctx.fillRect(barX, barY, Math.max(8, Math.round((barW * Math.min(100, pct)) / 100)), barH);
+
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = '700 15px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    ctx.fillText(
+      drive.activeProgressPct > 0 ? `SYNCING ${drive.activeProgressPct}%` : `USED ${pct}%`,
+      488,
+      193,
+    );
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.anisotropy = Math.max(1, maxAnisotropy);
+  return tex;
+}
+
 export function createVaultMaterialLibrary(
   isSoftwareGl: boolean,
   maxAnisotropy: number,
@@ -103,6 +223,7 @@ export function createVaultMaterialLibrary(
   const metalMap = createBrushedMetalTexture(maxAnisotropy);
   const floorMap = createFloorGridTexture(maxAnisotropy);
   const shadowMap = createContactShadowTexture();
+  const platterMap = createPlatterTexture(maxAnisotropy);
 
   const chassisDark = new THREE.MeshPhysicalMaterial({
     color: 0x1e293b,
@@ -132,6 +253,28 @@ export function createVaultMaterialLibrary(
     roughness: 0.22,
   });
 
+  const goldPin = new THREE.MeshStandardMaterial({
+    color: 0xfacc15,
+    metalness: 0.92,
+    roughness: 0.2,
+  });
+
+  const hddPlatter = new THREE.MeshPhysicalMaterial({
+    color: 0xe2e8f0,
+    map: platterMap,
+    metalness: 0.96,
+    roughness: 0.12,
+    clearcoat: 0.6,
+    clearcoatRoughness: 0.12,
+  });
+
+  const usbBody = new THREE.MeshPhysicalMaterial({
+    color: 0x312e81,
+    metalness: 0.45,
+    roughness: 0.38,
+    clearcoat: 0.3,
+  });
+
   const glassShroud = new THREE.MeshPhysicalMaterial({
     color: 0xdbeafe,
     metalness: 0.05,
@@ -147,7 +290,7 @@ export function createVaultMaterialLibrary(
   const tier1Glow = new THREE.MeshStandardMaterial({
     color: 0x3b82f6,
     emissive: 0x2563eb,
-    emissiveIntensity: 1.2,
+    emissiveIntensity: 1.25,
     metalness: 0.2,
     roughness: 0.3,
   });
@@ -163,23 +306,23 @@ export function createVaultMaterialLibrary(
   const tier3Glow = new THREE.MeshStandardMaterial({
     color: 0xf59e0b,
     emissive: 0xd97706,
-    emissiveIntensity: 1.1,
+    emissiveIntensity: 1.15,
+    metalness: 0.2,
+    roughness: 0.3,
+  });
+
+  const usbGlow = new THREE.MeshStandardMaterial({
+    color: 0xa855f7,
+    emissive: 0x9333ea,
+    emissiveIntensity: 1.25,
     metalness: 0.2,
     roughness: 0.3,
   });
 
   const packetRam = new THREE.MeshStandardMaterial({
-    color: 0x60a5fa,
-    emissive: 0x3b82f6,
-    emissiveIntensity: 1.6,
-    roughness: 0.2,
-    metalness: 0.1,
-  });
-
-  const packetNvme = new THREE.MeshStandardMaterial({
-    color: 0x34d399,
-    emissive: 0x10b981,
-    emissiveIntensity: 1.5,
+    color: 0xf8fafc,
+    emissive: 0x60a5fa,
+    emissiveIntensity: 1.35,
     roughness: 0.2,
     metalness: 0.1,
   });
@@ -189,7 +332,7 @@ export function createVaultMaterialLibrary(
     metalness: 0.72,
     roughness: 0.32,
     transparent: true,
-    opacity: 0.55,
+    opacity: 0.52,
   });
 
   const floorDeck = new THREE.MeshStandardMaterial({
@@ -214,29 +357,35 @@ export function createVaultMaterialLibrary(
     brushedTitanium,
     matteHeatsink,
     copperPipe,
+    goldPin,
+    hddPlatter,
+    usbBody,
     glassShroud,
     tier1Glow,
     tier2Glow,
     tier3Glow,
+    usbGlow,
     packetRam,
-    packetNvme,
     conduitPipe,
     floorDeck,
     contactShadow,
   ];
-  const textures = [metalMap, floorMap, shadowMap];
+  const textures = [metalMap, floorMap, shadowMap, platterMap];
 
   return {
     chassisDark,
     brushedTitanium,
     matteHeatsink,
     copperPipe,
+    goldPin,
+    hddPlatter,
+    usbBody,
     glassShroud,
     tier1Glow,
     tier2Glow,
     tier3Glow,
+    usbGlow,
     packetRam,
-    packetNvme,
     conduitPipe,
     floorDeck,
     contactShadow,

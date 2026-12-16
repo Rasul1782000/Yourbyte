@@ -2,11 +2,15 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react';
 import {
   addRoutingRule,
+  attachConnectedDrive,
+  benchmarkConnectedDrive,
   deleteRoutingRule,
   deleteVirtualFile,
+  detachConnectedDrive,
   fetchVaultState,
   flushSyncQueue,
   moveVirtualFile,
+  rescanConnectedDrives,
   runBurstBenchmark,
   saveEngineSettings,
   saveSyncConfig,
@@ -15,6 +19,7 @@ import {
 } from '../api/vaultClient';
 import type {
   AppRoute,
+  DriveType,
   EngineSettings,
   SyncTargetConfig,
   VaultStateResponse,
@@ -45,6 +50,7 @@ export const YourByteWorkspace: React.FC = () => {
   const [folderFilter, setFolderFilter] = useState<VirtualFolder>('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedFile, setSelectedFile] = useState<VirtualFileEntry | null>(null);
+  const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [stageModalOpen, setStageModalOpen] = useState(false);
 
@@ -84,6 +90,16 @@ export const YourByteWorkspace: React.FC = () => {
     loadState();
   }, [loadState]);
 
+  // Live progress polling while any transfer job is running
+  const hasActiveJobs = (state?.activeTransfers.length ?? 0) > 0;
+  useEffect(() => {
+    const intervalMs = hasActiveJobs ? 650 : 6000;
+    const id = window.setInterval(() => {
+      loadState();
+    }, intervalMs);
+    return () => window.clearInterval(id);
+  }, [hasActiveJobs, loadState]);
+
   const activeMountRoot = osMode === 'windows' ? 'Y:\\' : '~/Your-Byte';
   const browserDownloadPath = osMode === 'windows' ? 'Y:\\Downloads' : '~/Your-Byte/Downloads';
 
@@ -102,6 +118,7 @@ export const YourByteWorkspace: React.FC = () => {
     simulatedSizeMb: number;
     source: string;
     autoRoute: boolean;
+    targetDriveId?: string;
   }): Promise<string | null> => {
     try {
       const res = await stageDownload(payload);
@@ -117,7 +134,12 @@ export const YourByteWorkspace: React.FC = () => {
     const prefix = folderFilter === 'All' ? '/Downloads' : folderFilter;
     for (const file of Array.from(files)) {
       try {
-        const res = await uploadLocalFile(`${prefix}/${file.name}`, file, folderFilter === 'All');
+        const res = await uploadLocalFile(
+          `${prefix}/${file.name}`,
+          file,
+          folderFilter === 'All',
+          selectedDriveId ?? undefined,
+        );
         setState(res.state);
         setSelectedFile(res.file);
       } catch (err) {
@@ -154,6 +176,48 @@ export const YourByteWorkspace: React.FC = () => {
     }
   };
 
+  const handleRescanDrives = async () => {
+    const res = await rescanConnectedDrives();
+    setState(res.state);
+  };
+
+  const handleAttachDrive = async (payload: {
+    vendor: string;
+    model: string;
+    driveType: DriveType;
+    capacityGb: number;
+    mountPath?: string;
+  }): Promise<string | null> => {
+    try {
+      const res = await attachConnectedDrive(payload);
+      setState(res.state);
+      setSelectedDriveId(res.drive.id);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : 'Failed to mount drive';
+    }
+  };
+
+  const handleDetachDrive = async (id: string) => {
+    try {
+      const res = await detachConnectedDrive(id);
+      setState(res.state);
+      if (selectedDriveId === id) setSelectedDriveId(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to eject drive');
+    }
+  };
+
+  const handleBenchmarkDrive = async (id: string) => {
+    const res = await benchmarkConnectedDrive(id);
+    setState(res.state);
+  };
+
+  const handleSyncToDrive = async (id: string) => {
+    const res = await flushSyncQueue(id);
+    setState(res.state);
+  };
+
   const handleUpdateSyncConfig = async (cfg: SyncTargetConfig): Promise<string | null> => {
     try {
       const res = await saveSyncConfig(cfg);
@@ -166,7 +230,7 @@ export const YourByteWorkspace: React.FC = () => {
 
   const handleSyncNow = async (): Promise<string | null> => {
     try {
-      const res = await flushSyncQueue();
+      const res = await flushSyncQueue(selectedDriveId ?? undefined);
       setState(res.state);
       return null;
     } catch (err) {
@@ -209,7 +273,13 @@ export const YourByteWorkspace: React.FC = () => {
     const q = searchQuery.trim().toLowerCase();
     return state.files.filter((f) => {
       const matchFolder = folderFilter === 'All' || f.folder === folderFilter;
-      const matchQuery = !q || f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q);
+      const matchQuery =
+        !q ||
+        f.name.toLowerCase().includes(q) ||
+        f.path.toLowerCase().includes(q) ||
+        f.extension.toLowerCase().includes(q) ||
+        f.formatCategory.toLowerCase().includes(q) ||
+        f.mimeType.toLowerCase().includes(q);
       return matchFolder && matchQuery;
     });
   }, [state, folderFilter, searchQuery]);
@@ -269,11 +339,11 @@ export const YourByteWorkspace: React.FC = () => {
                 {[1, 2, 3, 4].map((i) => (
                   <div
                     key={i}
-                    className="h-24 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse"
+                    className="h-24 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800"
                   />
                 ))}
               </div>
-              <div className="h-72 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 animate-pulse" />
+              <div className="h-72 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800" />
             </div>
           ) : (
             <>
@@ -301,6 +371,8 @@ export const YourByteWorkspace: React.FC = () => {
                       onSearchChange={setSearchQuery}
                       selectedFile={selectedFile}
                       onSelectFile={setSelectedFile}
+                      selectedDriveId={selectedDriveId}
+                      onSelectDrive={setSelectedDriveId}
                       activeMountRoot={activeMountRoot}
                       browserDownloadPath={browserDownloadPath}
                       osMode={osMode}
@@ -308,6 +380,11 @@ export const YourByteWorkspace: React.FC = () => {
                       onDropFiles={uploadFilesList}
                       onDeleteFile={handleDeleteFile}
                       onMoveFile={handleMoveFile}
+                      onRescanDrives={handleRescanDrives}
+                      onAttachDrive={handleAttachDrive}
+                      onDetachDrive={handleDetachDrive}
+                      onBenchmarkDrive={handleBenchmarkDrive}
+                      onSyncToDrive={handleSyncToDrive}
                     />
                   </motion.div>
                 ) : (
@@ -337,6 +414,7 @@ export const YourByteWorkspace: React.FC = () => {
 
       <StageDownloadModal
         open={stageModalOpen}
+        drives={state?.connectedDrives ?? []}
         onClose={() => setStageModalOpen(false)}
         onStage={handleStage}
       />
