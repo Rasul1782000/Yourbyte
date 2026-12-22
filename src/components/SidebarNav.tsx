@@ -9,13 +9,9 @@ import {
   Icon3DVirtualDrive,
 } from './Vector3DIcons';
 
-export type OsMountMode = 'windows' | 'unix';
-
 interface SidebarNavProps {
   route: AppRoute;
   onNavigate: (route: AppRoute) => void;
-  osMode: OsMountMode;
-  onOsModeChange: (mode: OsMountMode) => void;
   darkMode: boolean;
   onToggleDark: () => void;
   mobileNavOpen: boolean;
@@ -37,8 +33,6 @@ const NAV_ITEMS: Array<{
 export const SidebarNav: React.FC<SidebarNavProps> = ({
   route,
   onNavigate,
-  osMode,
-  onOsModeChange,
   darkMode,
   onToggleDark,
   mobileNavOpen,
@@ -73,43 +67,6 @@ export const SidebarNav: React.FC<SidebarNavProps> = ({
           >
             <X className="w-4 h-4" />
           </button>
-        </div>
-
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800">
-          <p className="text-xs font-medium text-slate-500 dark:text-slate-400 mb-2">
-            Virtual Drive Mount
-          </p>
-          <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 dark:bg-slate-800 rounded-md">
-            {(
-              [
-                { id: 'windows', label: 'Y:\\ WinFsp' },
-                { id: 'unix', label: '~/ FUSE' },
-              ] as const
-            ).map((opt) => {
-              const active = osMode === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => onOsModeChange(opt.id)}
-                  className={`relative px-2 py-1.5 text-xs font-mono rounded transition-colors whitespace-nowrap shrink-0 ${
-                    active
-                      ? 'text-slate-900 dark:text-slate-100 font-medium'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="os-mount-indicator"
-                      transition={{ type: 'spring', stiffness: 420, damping: 32 }}
-                      className="absolute inset-0 bg-white dark:bg-slate-900 rounded shadow-xs"
-                    />
-                  )}
-                  <span className="relative z-10">{opt.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </div>
 
         <nav className="p-3 space-y-1" aria-label="Primary">

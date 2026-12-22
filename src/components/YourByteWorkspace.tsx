@@ -1,34 +1,27 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  addRoutingRule,
   attachConnectedDrive,
   benchmarkConnectedDrive,
-  deleteRoutingRule,
   deleteVirtualFile,
   detachConnectedDrive,
   fetchVaultState,
   flushSyncQueue,
   moveVirtualFile,
   rescanConnectedDrives,
-  runBurstBenchmark,
-  saveEngineSettings,
-  saveSyncConfig,
   stageDownload,
   uploadLocalFile,
 } from '../api/vaultClient';
 import type {
   AppRoute,
   DriveType,
-  EngineSettings,
-  SyncTargetConfig,
   VaultStateResponse,
   VirtualFileEntry,
   VirtualFolder,
 } from '../types/yourbyte';
 import { DriveExplorerView } from './DriveExplorerView';
 import { PipelineView } from './PipelineView';
-import { type OsMountMode, SidebarNav } from './SidebarNav';
+import { SidebarNav } from './SidebarNav';
 import { StageDownloadModal } from './StageDownloadModal';
 import { TelemetryStrip } from './TelemetryStrip';
 import { TopHeader } from './TopHeader';
@@ -39,7 +32,6 @@ function parseRoute(pathname: string): AppRoute {
 
 export const YourByteWorkspace: React.FC = () => {
   const [route, setRoute] = useState<AppRoute>(() => parseRoute(window.location.pathname));
-  const [osMode, setOsMode] = useState<OsMountMode>('windows');
   const [darkMode, setDarkMode] = useState(false);
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
 
@@ -53,6 +45,7 @@ export const YourByteWorkspace: React.FC = () => {
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
   const [copiedPath, setCopiedPath] = useState(false);
   const [stageModalOpen, setStageModalOpen] = useState(false);
+  const [stageDefaultDriveId, setStageDefaultDriveId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -93,15 +86,15 @@ export const YourByteWorkspace: React.FC = () => {
   // Live progress polling while any transfer job is running
   const hasActiveJobs = (state?.activeTransfers.length ?? 0) > 0;
   useEffect(() => {
-    const intervalMs = hasActiveJobs ? 650 : 6000;
+    const intervalMs = hasActiveJobs ? 450 : 6000;
     const id = window.setInterval(() => {
       loadState();
     }, intervalMs);
     return () => window.clearInterval(id);
   }, [hasActiveJobs, loadState]);
 
-  const activeMountRoot = osMode === 'windows' ? 'Y:\\' : '~/Your-Byte';
-  const browserDownloadPath = osMode === 'windows' ? 'Y:\\Downloads' : '~/Your-Byte/Downloads';
+  const activeMountRoot = 'Y:\\';
+  const browserDownloadPath = 'Y:\\Downloads';
 
   const handleCopyDownloadPath = async () => {
     try {
@@ -130,15 +123,22 @@ export const YourByteWorkspace: React.FC = () => {
     }
   };
 
-  const uploadFilesList = async (files: FileList) => {
+  const openStageModalForDrive = (driveId?: string) => {
+    setStageDefaultDriveId(driveId ?? selectedDriveId ?? 'yourbyte-virtual-drive');
+    setStageModalOpen(true);
+  };
+
+  const uploadFilesList = async (files: FileList, overrideDriveId?: string) => {
     const prefix = folderFilter === 'All' ? '/Downloads' : folderFilter;
+    const targetId = overrideDriveId ?? selectedDriveId ?? undefined;
+    if (overrideDriveId) setSelectedDriveId(overrideDriveId);
     for (const file of Array.from(files)) {
       try {
         const res = await uploadLocalFile(
           `${prefix}/${file.name}`,
           file,
           folderFilter === 'All',
-          selectedDriveId ?? undefined,
+          targetId,
         );
         setState(res.state);
         setSelectedFile(res.file);
@@ -177,8 +177,13 @@ export const YourByteWorkspace: React.FC = () => {
   };
 
   const handleRescanDrives = async () => {
-    const res = await rescanConnectedDrives();
-    setState(res.state);
+    try {
+      const res = await rescanConnectedDrives();
+      setState(res.state);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to rescan connected drives');
+    }
   };
 
   const handleAttachDrive = async (payload: {
@@ -209,63 +214,23 @@ export const YourByteWorkspace: React.FC = () => {
   };
 
   const handleBenchmarkDrive = async (id: string) => {
-    const res = await benchmarkConnectedDrive(id);
-    setState(res.state);
+    try {
+      const res = await benchmarkConnectedDrive(id);
+      setState(res.state);
+      setError(null);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Drive benchmark failed');
+    }
   };
 
   const handleSyncToDrive = async (id: string) => {
-    const res = await flushSyncQueue(id);
-    setState(res.state);
-  };
-
-  const handleUpdateSyncConfig = async (cfg: SyncTargetConfig): Promise<string | null> => {
     try {
-      const res = await saveSyncConfig(cfg);
+      const res = await flushSyncQueue(id);
       setState(res.state);
-      return null;
+      setError(null);
     } catch (err) {
-      return err instanceof Error ? err.message : 'Configuration rejected';
+      setError(err instanceof Error ? err.message : 'Failed to sync files to drive');
     }
-  };
-
-  const handleSyncNow = async (): Promise<string | null> => {
-    try {
-      const res = await flushSyncQueue(selectedDriveId ?? undefined);
-      setState(res.state);
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : 'Flush failed';
-    }
-  };
-
-  const handleBenchmark = async () => {
-    try {
-      const res = await runBurstBenchmark();
-      setState(res.state);
-      return res.benchmark;
-    } catch {
-      return null;
-    }
-  };
-
-  const handleSaveSettings = async (settings: EngineSettings) => {
-    const res = await saveEngineSettings(settings);
-    setState(res.state);
-  };
-
-  const handleAddRule = async (extension: string, targetFolder: string): Promise<string | null> => {
-    try {
-      const res = await addRoutingRule(extension, targetFolder);
-      setState(res.state);
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : 'Rule rejected';
-    }
-  };
-
-  const handleDeleteRule = async (id: string) => {
-    const res = await deleteRoutingRule(id);
-    setState(res.state);
   };
 
   const filteredFiles = useMemo(() => {
@@ -287,20 +252,16 @@ export const YourByteWorkspace: React.FC = () => {
   const breadcrumbLabel = useMemo(() => {
     if (route === '/') {
       if (folderFilter === 'All') return activeMountRoot;
-      return osMode === 'windows'
-        ? `Y:${folderFilter.replace('/', '\\')}`
-        : `${activeMountRoot}${folderFilter}`;
+      return `Y:${folderFilter.replace('/', '\\')}`;
     }
-    return 'Pipeline & Cache Telemetry';
-  }, [route, folderFilter, activeMountRoot, osMode]);
+    return 'Pipeline & Cache · Connected Devices';
+  }, [route, folderFilter, activeMountRoot]);
 
   return (
     <div className="min-h-screen flex bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <SidebarNav
         route={route}
         onNavigate={navigate}
-        osMode={osMode}
-        onOsModeChange={setOsMode}
         darkMode={darkMode}
         onToggleDark={() => setDarkMode((d) => !d)}
         mobileNavOpen={mobileNavOpen}
@@ -316,7 +277,7 @@ export const YourByteWorkspace: React.FC = () => {
           onOpenMobileNav={() => setMobileNavOpen(true)}
           fileInputRef={fileInputRef}
           onUploadFiles={handleUploadRealFile}
-          onOpenStageModal={() => setStageModalOpen(true)}
+          onOpenStageModal={() => openStageModalForDrive()}
         />
 
         <main className="flex-1 p-6 max-w-[1440px] w-full mx-auto space-y-6">
@@ -347,11 +308,12 @@ export const YourByteWorkspace: React.FC = () => {
             </div>
           ) : (
             <>
-              <TelemetryStrip
-                state={state}
-                activeMountRoot={activeMountRoot}
-                osMode={osMode}
-              />
+              {route === '/' && (
+                <TelemetryStrip
+                  state={state}
+                  activeMountRoot={activeMountRoot}
+                />
+              )}
 
               <AnimatePresence mode="wait">
                 {route === '/' ? (
@@ -375,8 +337,7 @@ export const YourByteWorkspace: React.FC = () => {
                       onSelectDrive={setSelectedDriveId}
                       activeMountRoot={activeMountRoot}
                       browserDownloadPath={browserDownloadPath}
-                      osMode={osMode}
-                      onOpenStageModal={() => setStageModalOpen(true)}
+                      onOpenStageModal={(driveId) => openStageModalForDrive(driveId)}
                       onDropFiles={uploadFilesList}
                       onDeleteFile={handleDeleteFile}
                       onMoveFile={handleMoveFile}
@@ -397,12 +358,15 @@ export const YourByteWorkspace: React.FC = () => {
                   >
                     <PipelineView
                       state={state}
-                      onUpdateSyncConfig={handleUpdateSyncConfig}
-                      onSyncNow={handleSyncNow}
-                      onRunBenchmark={handleBenchmark}
-                      onSaveSettings={handleSaveSettings}
-                      onAddRule={handleAddRule}
-                      onDeleteRule={handleDeleteRule}
+                      selectedDriveId={selectedDriveId}
+                      onSelectDrive={setSelectedDriveId}
+                      onRescanDrives={handleRescanDrives}
+                      onAttachDrive={handleAttachDrive}
+                      onDetachDrive={handleDetachDrive}
+                      onBenchmarkDrive={handleBenchmarkDrive}
+                      onSyncToDrive={handleSyncToDrive}
+                      onDropFilesToDrive={(files, driveId) => uploadFilesList(files, driveId)}
+                      onStageToDrive={(driveId) => openStageModalForDrive(driveId)}
                     />
                   </motion.div>
                 )}
@@ -415,6 +379,7 @@ export const YourByteWorkspace: React.FC = () => {
       <StageDownloadModal
         open={stageModalOpen}
         drives={state?.connectedDrives ?? []}
+        defaultDriveId={stageDefaultDriveId}
         onClose={() => setStageModalOpen(false)}
         onStage={handleStage}
       />

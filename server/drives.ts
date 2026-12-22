@@ -22,6 +22,42 @@ export interface ConnectedDrive {
   isHostDetected: boolean;
   activeProgressPct: number;
   activeTransferLabel?: string;
+  activeSpeedMbps?: number;
+  activeAccuracyPct?: number;
+  activeChunksVerified?: number;
+  activeChunksTotal?: number;
+  activeEtaSeconds?: number;
+  activeProcessedBytes?: number;
+  activeTotalBytes?: number;
+  activeCompressionRatio?: number;
+  activeStage?: 'RAM Buffer' | 'zstd + SHA-256' | 'NVMe Vault' | 'Drive Sync' | 'Completed';
+  activeDirection?: 'download' | 'upload' | 'sync';
+  lastTransferMbps?: number;
+  lastTransferAccuracyPct?: number;
+  lastTransferFile?: string;
+  lastTransferAt?: number;
+}
+
+export interface ActiveDriveTransferTelemetry {
+  pct: number;
+  label: string;
+  speedMbps: number;
+  accuracyPct: number;
+  chunksVerified: number;
+  chunksTotal: number;
+  etaSeconds: number;
+  processedBytes: number;
+  totalBytes: number;
+  compressionRatio: number;
+  stage: 'RAM Buffer' | 'zstd + SHA-256' | 'NVMe Vault' | 'Drive Sync' | 'Completed';
+  direction: 'download' | 'upload' | 'sync';
+}
+
+export interface LastDriveTransferSummary {
+  speedMbps: number;
+  accuracyPct: number;
+  fileName: string;
+  completedAt: number;
 }
 
 const attachedDrives = new Map<string, ConnectedDrive>();
@@ -242,7 +278,7 @@ export function attachCustomDrive(input: {
       ? { bus: 'SATA III 6Gb/s (7200 RPM)', read: 205, write: 185 }
       : input.driveType === 'USB_FLASH'
       ? { bus: 'USB 3.2 Gen 2', read: 390, write: 310 }
-      : { bus: 'WinFsp / FUSE3 VFS', read: 6200, write: 4600 };
+      : { bus: 'WinFsp VFS', read: 6200, write: 4600 };
 
   const mountPath =
     input.mountPath?.trim() ||
@@ -292,29 +328,31 @@ export function collectConnectedDrives(params: {
   ramCapacityBytes: number;
   ramWriteMbps: number;
   nvmeFlushMbps: number;
-  activeTransferByDrive: Map<string, { pct: number; label: string }>;
+  activeTransferByDrive: Map<string, ActiveDriveTransferTelemetry>;
+  lastTransferByDrive?: Map<string, LastDriveTransferSummary>;
 }): ConnectedDrive[] {
   seedDefaultAttachedDrives();
 
   const virtualCapacity = Math.max(64 * 1024 ** 3, params.ramCapacityBytes * 32);
   const virtualUsed = params.virtualCompressedBytes;
+  const virtualActive = params.activeTransferByDrive.get('yourbyte-virtual-drive');
   const virtualDrive: ConnectedDrive = {
     id: 'yourbyte-virtual-drive',
     deviceId: 'YB-VFS-RAMDISK-01',
     vendor: 'Your Byte Engine',
     model: 'RAM + zstd NVMe Virtual Drive',
     driveType: 'VIRTUAL',
-    interfaceBus: 'WinFsp / FUSE3 + RAM Ring Buffer',
+    interfaceBus: 'WinFsp + RAM Ring Buffer',
     mountPath: params.virtualMountPoint,
     capacityBytes: virtualCapacity,
     usedBytes: virtualUsed,
     freeBytes: Math.max(0, virtualCapacity - virtualUsed),
     readSpeedMbps: Math.max(4800, params.ramWriteMbps + 1100),
     writeSpeedMbps: params.ramWriteMbps,
-    status: params.activeTransferByDrive.has('yourbyte-virtual-drive') ? 'Syncing' : 'Active',
+    status: virtualActive ? 'Syncing' : 'Active',
     isHostDetected: true,
-    activeProgressPct: params.activeTransferByDrive.get('yourbyte-virtual-drive')?.pct ?? 0,
-    activeTransferLabel: params.activeTransferByDrive.get('yourbyte-virtual-drive')?.label,
+    activeProgressPct: virtualActive?.pct ?? 0,
+    activeTransferLabel: virtualActive?.label,
   };
 
   const blockDevs = detectLinuxBlockDevices();
@@ -323,11 +361,26 @@ export function collectConnectedDrives(params: {
 
   return all.map((drive) => {
     const active = params.activeTransferByDrive.get(drive.id);
+    const last = params.lastTransferByDrive?.get(drive.id);
     return {
       ...drive,
       status: active ? 'Syncing' : drive.status,
       activeProgressPct: active ? active.pct : 0,
       activeTransferLabel: active?.label,
+      activeSpeedMbps: active?.speedMbps,
+      activeAccuracyPct: active?.accuracyPct,
+      activeChunksVerified: active?.chunksVerified,
+      activeChunksTotal: active?.chunksTotal,
+      activeEtaSeconds: active?.etaSeconds,
+      activeProcessedBytes: active?.processedBytes,
+      activeTotalBytes: active?.totalBytes,
+      activeCompressionRatio: active?.compressionRatio,
+      activeStage: active?.stage,
+      activeDirection: active?.direction,
+      lastTransferMbps: last?.speedMbps,
+      lastTransferAccuracyPct: last?.accuracyPct,
+      lastTransferFile: last?.fileName,
+      lastTransferAt: last?.completedAt,
     };
   });
 }

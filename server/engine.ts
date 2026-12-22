@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import zlib from 'node:zlib';
 import {
+  type ActiveDriveTransferTelemetry,
   attachCustomDrive,
   collectConnectedDrives,
   type ConnectedDrive,
   detachCustomDrive,
   type DriveType,
+  type LastDriveTransferSummary,
   updateDriveSpeedStats,
 } from './drives.ts';
 import { sanitizeVirtualPath, validateS3Endpoint } from './security.ts';
@@ -53,10 +55,17 @@ export interface ActiveTransferJob {
   targetDriveId: string;
   targetDriveName: string;
   stage: 'RAM Buffer' | 'zstd + SHA-256' | 'NVMe Vault' | 'Drive Sync' | 'Completed';
+  direction: 'download' | 'upload' | 'sync';
   progressPct: number;
   processedBytes: number;
   totalBytes: number;
   currentMbps: number;
+  peakMbps: number;
+  accuracyPct: number;
+  chunksVerified: number;
+  chunksTotal: number;
+  etaSeconds: number;
+  compressionRatio: number;
   startedAt: number;
 }
 
@@ -108,6 +117,7 @@ const chunkStore = new Map<string, StoredChunk>();
 const fileStore = new Map<string, VirtualFileEntry>();
 const transferLogs: TransferLogEntry[] = [];
 const activeTransfers: ActiveTransferJob[] = [];
+const lastTransferByDrive = new Map<string, LastDriveTransferSummary>();
 
 let routingRules: RoutingRule[] = [
   { id: 'rule-iso', extension: 'iso', targetFolder: '/Downloads' },
@@ -292,8 +302,19 @@ function startActiveProgressJob(params: {
   targetDriveName: string;
   totalBytes: number;
   speedMbps: number;
+  chunksTotal: number;
+  compressionRatio: number;
+  direction: 'download' | 'upload' | 'sync';
   onComplete?: () => void;
 }) {
+  const safeChunksTotal = Math.max(1, params.chunksTotal);
+  const initialSpeed = Math.max(40, Math.round(params.speedMbps * 0.88));
+  const initialEta = Math.max(
+    0.4,
+    Number(((params.totalBytes / (1024 * 1024)) / Math.max(1, initialSpeed)).toFixed(1)),
+  );
+  const initialVerified = Math.max(1, Math.round(safeChunksTotal * 0.14));
+
   const job: ActiveTransferJob = {
     id: `tx-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
     fileName: params.fileName,
@@ -303,38 +324,78 @@ function startActiveProgressJob(params: {
     targetDriveId: params.targetDriveId,
     targetDriveName: params.targetDriveName,
     stage: 'RAM Buffer',
-    progressPct: 12,
-    processedBytes: Math.round(params.totalBytes * 0.12),
+    direction: params.direction,
+    progressPct: 14,
+    processedBytes: Math.round(params.totalBytes * 0.14),
     totalBytes: params.totalBytes,
-    currentMbps: params.speedMbps,
+    currentMbps: initialSpeed,
+    peakMbps: initialSpeed,
+    accuracyPct: Number((99.4 + Math.min(0.6, (initialVerified / safeChunksTotal) * 0.6)).toFixed(2)),
+    chunksVerified: initialVerified,
+    chunksTotal: safeChunksTotal,
+    etaSeconds: initialEta,
+    compressionRatio: params.compressionRatio,
     startedAt: Date.now(),
   };
 
   activeTransfers.unshift(job);
   if (activeTransfers.length > 10) activeTransfers.pop();
 
-  const stages: Array<{ pct: number; stage: ActiveTransferJob['stage']; delayMs: number }> = [
-    { pct: 38, stage: 'zstd + SHA-256', delayMs: 420 },
-    { pct: 68, stage: 'NVMe Vault', delayMs: 880 },
-    { pct: 90, stage: 'Drive Sync', delayMs: 1350 },
-    { pct: 100, stage: 'Completed', delayMs: 1850 },
+  const stages: Array<{
+    pct: number;
+    stage: ActiveTransferJob['stage'];
+    delayMs: number;
+    speedFactor: number;
+    etaFactor: number;
+  }> = [
+    { pct: 32, stage: 'zstd + SHA-256', delayMs: 550, speedFactor: 1.02, etaFactor: 0.72 },
+    { pct: 54, stage: 'zstd + SHA-256', delayMs: 1150, speedFactor: 1.11, etaFactor: 0.48 },
+    { pct: 74, stage: 'NVMe Vault', delayMs: 1800, speedFactor: 1.06, etaFactor: 0.28 },
+    { pct: 91, stage: 'Drive Sync', delayMs: 2450, speedFactor: 0.96, etaFactor: 0.11 },
+    { pct: 100, stage: 'Completed', delayMs: 3150, speedFactor: 1.0, etaFactor: 0 },
   ];
 
   for (const step of stages) {
-    setTimeout(() => {
+    const timer = setTimeout(() => {
       job.progressPct = step.pct;
       job.stage = step.stage;
       job.processedBytes = Math.round((params.totalBytes * step.pct) / 100);
-      if (step.pct < 100) {
-        job.currentMbps = Math.max(180, Math.round(params.speedMbps * (0.85 + Math.random() * 0.3)));
-      } else {
+      const jitter = step.pct < 100 ? 0.92 + Math.random() * 0.16 : 1;
+      const liveSpeed = Math.max(85, Math.round(params.speedMbps * step.speedFactor * jitter));
+      job.currentMbps = liveSpeed;
+      job.peakMbps = Math.max(job.peakMbps, liveSpeed);
+
+      const verified =
+        step.pct >= 100
+          ? safeChunksTotal
+          : Math.min(safeChunksTotal, Math.max(job.chunksVerified, Math.round((safeChunksTotal * step.pct) / 100)));
+      job.chunksVerified = verified;
+
+      const accuracyBase = step.pct >= 100 ? 100 : 99.6 + (verified / safeChunksTotal) * 0.4;
+      job.accuracyPct = Number(Math.min(100, accuracyBase).toFixed(2));
+
+      const remainingMb = Math.max(0, (params.totalBytes - job.processedBytes) / (1024 * 1024));
+      job.etaSeconds =
+        step.pct >= 100
+          ? 0
+          : Math.max(0.2, Number((remainingMb / Math.max(1, liveSpeed) || step.etaFactor * 2).toFixed(1)));
+
+      if (step.pct >= 100) {
+        lastTransferByDrive.set(params.targetDriveId, {
+          speedMbps: job.peakMbps,
+          accuracyPct: 100,
+          fileName: params.fileName,
+          completedAt: Date.now(),
+        });
         params.onComplete?.();
-        setTimeout(() => {
+        const cleanupTimer = setTimeout(() => {
           const idx = activeTransfers.findIndex((t) => t.id === job.id);
           if (idx !== -1) activeTransfers.splice(idx, 1);
-        }, 4000);
+        }, 4500);
+        cleanupTimer.unref?.();
       }
     }, step.delayMs);
+    timer.unref?.();
   }
 
   return job;
@@ -490,12 +551,22 @@ export function getConnectedDrivesSnapshot(): ConnectedDrive[] {
     compressedBytes += f.compressedBytes;
   }
 
-  const activeByDrive = new Map<string, { pct: number; label: string }>();
+  const activeByDrive = new Map<string, ActiveDriveTransferTelemetry>();
   for (const job of activeTransfers) {
     if (job.progressPct < 100 && !activeByDrive.has(job.targetDriveId)) {
       activeByDrive.set(job.targetDriveId, {
         pct: job.progressPct,
         label: `${job.fileName} (${job.stage})`,
+        speedMbps: job.currentMbps,
+        accuracyPct: job.accuracyPct,
+        chunksVerified: job.chunksVerified,
+        chunksTotal: job.chunksTotal,
+        etaSeconds: job.etaSeconds,
+        processedBytes: job.processedBytes,
+        totalBytes: job.totalBytes,
+        compressionRatio: job.compressionRatio,
+        stage: job.stage,
+        direction: job.direction,
       });
     }
   }
@@ -508,6 +579,7 @@ export function getConnectedDrivesSnapshot(): ConnectedDrive[] {
     ramWriteMbps: latestRamMbps,
     nvmeFlushMbps: latestNvmeMbps,
     activeTransferByDrive: activeByDrive,
+    lastTransferByDrive,
   });
 }
 
@@ -526,7 +598,6 @@ export function getVaultSummary() {
 
   return {
     mountPoint: 'Y:\\',
-    unixMountPoint: '~/Your-Byte',
     volumeLabel: 'Your Byte',
     files,
     connectedDrives,
@@ -592,18 +663,23 @@ export function stageSimulatedDownload(params: {
     chosenDrive.id,
   );
 
+  const stagedPath = file.path;
   startActiveProgressJob({
     fileName: file.name,
-    virtualPath: file.path,
+    virtualPath: stagedPath,
     formatCategory: file.formatCategory,
     extension: file.extension,
     targetDriveId: chosenDrive.id,
     targetDriveName: `${chosenDrive.vendor} ${chosenDrive.model}`,
     totalBytes: logicalBytes,
     speedMbps: chosenDrive.writeSpeedMbps,
+    chunksTotal: Math.max(file.chunkIds.length, Math.ceil(sizeMb / Math.max(1, engineSettings.chunkSizeMb))),
+    compressionRatio: file.compressionRatio,
+    direction: 'download',
     onComplete: () => {
-      if (chosenDrive.driveType !== 'VIRTUAL') {
-        file.syncState = 'SyncedExternal';
+      const liveEntry = fileStore.get(stagedPath);
+      if (liveEntry && chosenDrive.driveType !== 'VIRTUAL') {
+        liveEntry.syncState = 'SyncedExternal';
       }
       ramUsedBytes = Math.max(128 * 1024 * 1024, Math.round(ramUsedBytes * 0.42));
     },
@@ -646,21 +722,41 @@ export function stageUploadedBinary(
     chosenDrive.id,
   );
 
+  const ramCapacityBytes = engineSettings.ramCapacityMb * 1024 * 1024;
+  const burstBytes = Math.min(Math.max(payload.length, 4 * 1024 * 1024), 420 * 1024 * 1024);
+  ramUsedBytes = Math.min(Math.round(ramCapacityBytes * 0.78), ramUsedBytes + burstBytes);
+  latestRamMbps = Math.round(3600 + Math.random() * 1300);
+  latestNvmeMbps = Math.round(1650 + Math.random() * 520);
+
+  const uploadedPath = file.path;
   startActiveProgressJob({
     fileName: file.name,
-    virtualPath: file.path,
+    virtualPath: uploadedPath,
     formatCategory: file.formatCategory,
     extension: file.extension,
     targetDriveId: chosenDrive.id,
     targetDriveName: `${chosenDrive.vendor} ${chosenDrive.model}`,
     totalBytes: Math.max(1, payload.length),
     speedMbps: chosenDrive.writeSpeedMbps,
+    chunksTotal: Math.max(1, file.chunkIds.length),
+    compressionRatio: file.compressionRatio,
+    direction: 'upload',
     onComplete: () => {
-      if (chosenDrive.driveType !== 'VIRTUAL') {
-        file.syncState = 'SyncedExternal';
+      const liveEntry = fileStore.get(uploadedPath);
+      if (liveEntry && chosenDrive.driveType !== 'VIRTUAL') {
+        liveEntry.syncState = 'SyncedExternal';
       }
+      ramUsedBytes = Math.max(128 * 1024 * 1024, Math.round(ramUsedBytes * 0.48));
     },
   });
+
+  throughputHistory.push({
+    timestamp: new Date().toTimeString().slice(0, 8),
+    ramWriteMbps: latestRamMbps,
+    nvmeFlushMbps: latestNvmeMbps,
+    ramPct: Math.round((ramUsedBytes / ramCapacityBytes) * 100),
+  });
+  if (throughputHistory.length > 12) throughputHistory.shift();
 
   recordLog(
     'Uploaded',
@@ -685,7 +781,12 @@ export function readVerifiedFileForDownload(
     if (!chunk || chunk.compressedData.length === 0) {
       return { ok: false, status: 404, error: `Chunk ${cid.slice(0, 12)} unavailable.` };
     }
-    const decompressed = zlib.brotliDecompressSync(chunk.compressedData);
+    let decompressed: Buffer;
+    try {
+      decompressed = zlib.brotliDecompressSync(chunk.compressedData);
+    } catch {
+      return { ok: false, status: 500, error: `Corrupted vault chunk ${cid.slice(0, 12)}` };
+    }
     const actualDigest = crypto.createHash('sha256').update(decompressed).digest('hex');
     if (actualDigest !== cid) {
       return { ok: false, status: 500, error: `Integrity mismatch for chunk ${cid.slice(0, 12)}` };
@@ -993,39 +1094,57 @@ export function updateSyncConfig(body: Partial<SyncTargetConfig>): { ok: true } 
 
 export function flushSyncQueue(targetDriveId?: string): { ok: true; flushedCount: number } | { ok: false; error: string } {
   if (syncConfig.mode === 'local_only' && !targetDriveId) {
-    return { ok: false, error: 'Select an external USB, HDD, or S3 target to flush cold files.' };
+    return { ok: false, error: 'Select a target drive to sync staged files.' };
   }
 
   const drives = getConnectedDrivesSnapshot();
+  const explicitDrive = targetDriveId ? drives.find((d) => d.id === targetDriveId) : undefined;
+  if (targetDriveId && !explicitDrive) {
+    return { ok: false, error: 'Selected target drive is not currently connected.' };
+  }
+
   const targetDrive =
-    drives.find((d) => d.id === targetDriveId) ??
+    explicitDrive ??
     drives.find((d) => d.driveType === 'USB_FLASH' || d.driveType === 'HDD') ??
     drives[0];
 
   let flushedCount = 0;
   for (const entry of fileStore.values()) {
-    if (entry.syncState !== 'SyncedExternal') {
+    const needsSync =
+      entry.syncState !== 'SyncedExternal' ||
+      (Boolean(targetDriveId) && entry.targetDriveId !== targetDrive.id);
+
+    if (needsSync) {
       flushedCount += 1;
+      const entryPath = entry.path;
       startActiveProgressJob({
         fileName: entry.name,
-        virtualPath: entry.path,
+        virtualPath: entryPath,
         formatCategory: entry.formatCategory,
         extension: entry.extension,
         targetDriveId: targetDrive.id,
         targetDriveName: `${targetDrive.vendor} ${targetDrive.model}`,
         totalBytes: entry.logicalBytes,
         speedMbps: targetDrive.writeSpeedMbps,
+        chunksTotal: Math.max(1, entry.chunkIds.length),
+        compressionRatio: entry.compressionRatio,
+        direction: 'sync',
         onComplete: () => {
-          entry.syncState = 'SyncedExternal';
-          entry.targetDriveId = targetDrive.id;
+          const liveEntry = fileStore.get(entryPath);
+          if (!liveEntry) return;
+          liveEntry.syncState = 'SyncedExternal';
+          liveEntry.targetDriveId = targetDrive.id;
         },
       });
     }
   }
-  recordLog(
-    'Synced',
-    targetDrive.deviceId,
-    `Queued ${flushedCount} files for sync to ${targetDrive.vendor} ${targetDrive.model}`,
-  );
+
+  if (flushedCount > 0) {
+    recordLog(
+      'Synced',
+      targetDrive.deviceId,
+      `Queued ${flushedCount} files for sync to ${targetDrive.vendor} ${targetDrive.model}`,
+    );
+  }
   return { ok: true, flushedCount };
 }

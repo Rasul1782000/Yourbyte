@@ -33,6 +33,20 @@ export interface ConnectedDrive {
   isHostDetected: boolean;
   activeProgressPct: number;
   activeTransferLabel?: string;
+  activeSpeedMbps?: number;
+  activeAccuracyPct?: number;
+  activeChunksVerified?: number;
+  activeChunksTotal?: number;
+  activeEtaSeconds?: number;
+  activeProcessedBytes?: number;
+  activeTotalBytes?: number;
+  activeCompressionRatio?: number;
+  activeStage?: ActiveTransferJob['stage'];
+  activeDirection?: ActiveTransferJob['direction'];
+  lastTransferMbps?: number;
+  lastTransferAccuracyPct?: number;
+  lastTransferFile?: string;
+  lastTransferAt?: number;
 }
 
 export interface ActiveTransferJob {
@@ -44,10 +58,17 @@ export interface ActiveTransferJob {
   targetDriveId: string;
   targetDriveName: string;
   stage: 'RAM Buffer' | 'zstd + SHA-256' | 'NVMe Vault' | 'Drive Sync' | 'Completed';
+  direction: 'download' | 'upload' | 'sync';
   progressPct: number;
   processedBytes: number;
   totalBytes: number;
   currentMbps: number;
+  peakMbps: number;
+  accuracyPct: number;
+  chunksVerified: number;
+  chunksTotal: number;
+  etaSeconds: number;
+  compressionRatio: number;
   startedAt: number;
 }
 
@@ -121,7 +142,6 @@ export interface SyncTargetConfig {
 
 export interface VaultStateResponse {
   mountPoint: string;
-  unixMountPoint: string;
   volumeLabel: string;
   files: VirtualFileEntry[];
   connectedDrives: ConnectedDrive[];

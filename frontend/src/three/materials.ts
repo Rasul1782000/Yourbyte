@@ -128,15 +128,13 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function createDriveOledTexture(
+function drawDriveOledCanvas(
+  canvas: HTMLCanvasElement,
   drive: ConnectedDrive,
   selected: boolean,
-  maxAnisotropy: number,
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+): void {
   const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
   const accent =
     drive.driveType === 'VIRTUAL'
@@ -154,66 +152,87 @@ export function createDriveOledTexture(
       ? 'VIRTUAL RAM'
       : drive.driveType;
 
-  if (ctx) {
-    ctx.fillStyle = '#090f1d';
-    ctx.fillRect(0, 0, 512, 256);
+  ctx.fillStyle = '#090f1d';
+  ctx.fillRect(0, 0, 512, 256);
 
-    ctx.strokeStyle = selected ? accent : 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = selected ? 6 : 3;
-    ctx.strokeRect(8, 8, 496, 240);
+  ctx.strokeStyle = selected ? accent : 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = selected ? 6 : 3;
+  ctx.strokeRect(8, 8, 496, 240);
 
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
-    ctx.fillRect(12, 12, 488, 46);
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+  ctx.fillRect(12, 12, 488, 46);
 
-    ctx.fillStyle = accent;
-    ctx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(typeLabel, 24, 42);
+  ctx.fillStyle = accent;
+  ctx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(typeLabel, 24, 42);
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.textAlign = 'right';
-    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(drive.deviceId.slice(0, 20), 488, 41);
-    ctx.textAlign = 'left';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.textAlign = 'right';
+  ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(drive.deviceId.slice(0, 20), 488, 41);
+  ctx.textAlign = 'left';
 
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 24px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`${drive.vendor} · ${drive.model}`.slice(0, 32), 24, 96);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`${drive.vendor} · ${drive.model}`.slice(0, 32), 24, 96);
 
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(`CAP: ${formatBytes(drive.capacityBytes)}`, 24, 140);
-    ctx.fillText(`R/W: ${drive.readSpeedMbps}/${drive.writeSpeedMbps} MB/s`, 24, 174);
+  ctx.fillStyle = '#94a3b8';
+  ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(`CAP: ${formatBytes(drive.capacityBytes)}`, 24, 140);
+  ctx.fillText(`R/W: ${drive.readSpeedMbps}/${drive.writeSpeedMbps} MB/s`, 24, 174);
 
-    const barX = 24;
-    const barY = 202;
-    const barW = 464;
-    const barH = 20;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(barX, barY, barW, barH);
+  const barX = 24;
+  const barY = 202;
+  const barW = 464;
+  const barH = 20;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(barX, barY, barW, barH);
 
-    const pct =
-      drive.activeProgressPct > 0
-        ? drive.activeProgressPct
-        : drive.capacityBytes > 0
-        ? Math.round((drive.usedBytes / drive.capacityBytes) * 100)
-        : 0;
-    ctx.fillStyle = accent;
-    ctx.fillRect(barX, barY, Math.max(8, Math.round((barW * Math.min(100, pct)) / 100)), barH);
+  const pct =
+    drive.activeProgressPct > 0
+      ? drive.activeProgressPct
+      : drive.capacityBytes > 0
+      ? Math.round((drive.usedBytes / drive.capacityBytes) * 100)
+      : 0;
+  ctx.fillStyle = accent;
+  ctx.fillRect(barX, barY, Math.max(8, Math.round((barW * Math.min(100, pct)) / 100)), barH);
 
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 15px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(
-      drive.activeProgressPct > 0 ? `SYNCING ${drive.activeProgressPct}%` : `USED ${pct}%`,
-      488,
-      193,
-    );
-  }
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 15px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    drive.activeProgressPct > 0 ? `SYNCING ${drive.activeProgressPct}%` : `USED ${pct}%`,
+    488,
+    193,
+  );
+  ctx.textAlign = 'left';
+}
+
+export function createDriveOledTexture(
+  drive: ConnectedDrive,
+  selected: boolean,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  drawDriveOledCanvas(canvas, drive, selected);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.max(1, maxAnisotropy);
   return tex;
+}
+
+export function updateDriveOledTexture(
+  tex: THREE.CanvasTexture,
+  drive: ConnectedDrive,
+  selected: boolean,
+): void {
+  const canvas = tex.image as HTMLCanvasElement | undefined;
+  if (!canvas) return;
+  drawDriveOledCanvas(canvas, drive, selected);
+  tex.needsUpdate = true;
 }
 
 export function createVaultMaterialLibrary(

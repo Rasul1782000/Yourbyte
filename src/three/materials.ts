@@ -128,19 +128,13 @@ function createContactShadowTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-/**
- * Generates an on-device dark OLED nameplate texture showing Drive Type, Vendor,
- * Device ID, Capacity, and R/W throughput directly on each 3D drive chassis.
- */
-export function createDriveOledTexture(
+function drawDriveOledCanvas(
+  canvas: HTMLCanvasElement,
   drive: ConnectedDrive,
   selected: boolean,
-  maxAnisotropy: number,
-): THREE.CanvasTexture {
-  const canvas = document.createElement('canvas');
-  canvas.width = 512;
-  canvas.height = 256;
+): void {
   const ctx = canvas.getContext('2d');
+  if (!ctx) return;
 
   const accent =
     drive.driveType === 'VIRTUAL'
@@ -158,70 +152,113 @@ export function createDriveOledTexture(
       ? 'VIRTUAL RAM'
       : drive.driveType;
 
-  if (ctx) {
-    ctx.fillStyle = '#090f1d';
-    ctx.fillRect(0, 0, 512, 256);
+  ctx.fillStyle = '#090f1d';
+  ctx.fillRect(0, 0, 512, 256);
 
-    // Outer telemetry frame
-    ctx.strokeStyle = selected ? accent : 'rgba(148, 163, 184, 0.35)';
-    ctx.lineWidth = selected ? 6 : 3;
-    ctx.strokeRect(8, 8, 496, 240);
+  // Outer telemetry frame
+  ctx.strokeStyle = selected ? accent : 'rgba(148, 163, 184, 0.35)';
+  ctx.lineWidth = selected ? 6 : 3;
+  ctx.strokeRect(8, 8, 496, 240);
 
-    // Header bar
-    ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
-    ctx.fillRect(12, 12, 488, 46);
+  // Header bar
+  ctx.fillStyle = 'rgba(30, 41, 59, 0.85)';
+  ctx.fillRect(12, 12, 488, 46);
 
-    ctx.fillStyle = accent;
-    ctx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(typeLabel, 24, 42);
+  ctx.fillStyle = accent;
+  ctx.font = '700 22px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(typeLabel, 24, 42);
 
-    ctx.fillStyle = '#cbd5e1';
-    ctx.textAlign = 'right';
-    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.fillText(drive.deviceId.slice(0, 20), 488, 41);
-    ctx.textAlign = 'left';
+  ctx.fillStyle = '#cbd5e1';
+  ctx.textAlign = 'right';
+  ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.fillText(drive.deviceId.slice(0, 20), 488, 41);
+  ctx.textAlign = 'left';
 
-    // Vendor & model
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 24px system-ui, -apple-system, sans-serif';
-    ctx.fillText(`${drive.vendor} · ${drive.model}`.slice(0, 32), 24, 96);
+  // Vendor & model
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = '700 24px system-ui, -apple-system, sans-serif';
+  ctx.fillText(`${drive.vendor} · ${drive.model}`.slice(0, 32), 24, 96);
 
-    // Capacity & Speeds
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  // Capacity & Speeds
+  const isTransferring = drive.activeProgressPct > 0 || drive.status === 'Syncing';
+  ctx.fillStyle = isTransferring ? '#e2e8f0' : '#94a3b8';
+  ctx.font = '600 18px ui-monospace, SFMono-Regular, Menlo, monospace';
+  if (isTransferring) {
+    ctx.fillText(
+      `SPD: ${(drive.activeSpeedMbps ?? drive.writeSpeedMbps).toLocaleString()} MB/s`,
+      24,
+      140,
+    );
+    ctx.fillStyle = '#34d399';
+    ctx.fillText(
+      `ACC: ${(drive.activeAccuracyPct ?? 99.8).toFixed(2)}% SHA-256`,
+      24,
+      174,
+    );
+  } else {
     ctx.fillText(`CAP: ${formatBytes(drive.capacityBytes)}`, 24, 140);
     ctx.fillText(`R/W: ${drive.readSpeedMbps}/${drive.writeSpeedMbps} MB/s`, 24, 174);
+  }
 
-    // Progress bar at bottom
-    const barX = 24;
-    const barY = 202;
-    const barW = 464;
-    const barH = 20;
-    ctx.fillStyle = '#1e293b';
-    ctx.fillRect(barX, barY, barW, barH);
+  // Progress bar at bottom
+  const barX = 24;
+  const barY = 202;
+  const barW = 464;
+  const barH = 20;
+  ctx.fillStyle = '#1e293b';
+  ctx.fillRect(barX, barY, barW, barH);
 
-    const pct = drive.activeProgressPct > 0
+  const pct =
+    drive.activeProgressPct > 0
       ? drive.activeProgressPct
       : drive.capacityBytes > 0
       ? Math.round((drive.usedBytes / drive.capacityBytes) * 100)
       : 0;
-    ctx.fillStyle = accent;
-    ctx.fillRect(barX, barY, Math.max(8, Math.round((barW * Math.min(100, pct)) / 100)), barH);
+  ctx.fillStyle = isTransferring ? '#38bdf8' : accent;
+  ctx.fillRect(barX, barY, Math.max(8, Math.round((barW * Math.min(100, pct)) / 100)), barH);
 
-    ctx.fillStyle = '#f8fafc';
-    ctx.font = '700 15px ui-monospace, SFMono-Regular, Menlo, monospace';
-    ctx.textAlign = 'right';
-    ctx.fillText(
-      drive.activeProgressPct > 0 ? `SYNCING ${drive.activeProgressPct}%` : `USED ${pct}%`,
-      488,
-      193,
-    );
-  }
+  ctx.fillStyle = isTransferring ? '#7dd3fc' : '#f8fafc';
+  ctx.font = '700 15px ui-monospace, SFMono-Regular, Menlo, monospace';
+  ctx.textAlign = 'right';
+  ctx.fillText(
+    isTransferring
+      ? `${drive.activeStage ?? 'ACTIVE'} ${drive.activeProgressPct}%`
+      : `USED ${pct}%`,
+    488,
+    193,
+  );
+  ctx.textAlign = 'left';
+}
+
+/**
+ * Generates an on-device dark OLED nameplate texture showing Drive Type, Vendor,
+ * Device ID, Capacity, and R/W throughput directly on each 3D drive chassis.
+ */
+export function createDriveOledTexture(
+  drive: ConnectedDrive,
+  selected: boolean,
+  maxAnisotropy: number,
+): THREE.CanvasTexture {
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 256;
+  drawDriveOledCanvas(canvas, drive, selected);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.anisotropy = Math.max(1, maxAnisotropy);
   return tex;
+}
+
+export function updateDriveOledTexture(
+  tex: THREE.CanvasTexture,
+  drive: ConnectedDrive,
+  selected: boolean,
+): void {
+  const canvas = tex.image as HTMLCanvasElement | undefined;
+  if (!canvas) return;
+  drawDriveOledCanvas(canvas, drive, selected);
+  tex.needsUpdate = true;
 }
 
 export function createVaultMaterialLibrary(

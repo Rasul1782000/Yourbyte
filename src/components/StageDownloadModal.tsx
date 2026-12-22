@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { AnimatePresence, motion } from 'motion/react';
 import { X } from 'lucide-react';
 import type { ConnectedDrive } from '../types/yourbyte';
@@ -6,6 +6,7 @@ import type { ConnectedDrive } from '../types/yourbyte';
 interface StageDownloadModalProps {
   open: boolean;
   drives: ConnectedDrive[];
+  defaultDriveId?: string | null;
   onClose: () => void;
   onStage: (payload: {
     virtualPath: string;
@@ -58,6 +59,7 @@ const STAGE_PRESETS = [
 export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
   open,
   drives,
+  defaultDriveId,
   onClose,
   onStage,
 }) => {
@@ -65,9 +67,15 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
   const [sizeMb, setSizeMb] = useState(640);
   const [source, setSource] = useState('Chrome · Browser Stream');
   const [autoRoute, setAutoRoute] = useState(false);
-  const [targetDriveId, setTargetDriveId] = useState('yourbyte-virtual-drive');
+  const [targetDriveId, setTargetDriveId] = useState(defaultDriveId || 'yourbyte-virtual-drive');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (open && defaultDriveId) {
+      setTargetDriveId(defaultDriveId);
+    }
+  }, [open, defaultDriveId]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -218,33 +226,21 @@ export const StageDownloadModal: React.FC<StageDownloadModalProps> = ({
                 </div>
               )}
 
-              <div className="flex items-center justify-between pt-2">
+              <div className="flex items-center justify-end gap-2 pt-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setAutoRoute(false);
-                    setVirtualPath('../../etc/passwd');
-                  }}
-                  className="text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 underline underline-offset-2 whitespace-nowrap"
+                  onClick={onClose}
+                  className="px-4 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
                 >
-                  Test Path Traversal Block
+                  Cancel
                 </button>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-4 py-2 text-xs font-medium rounded-md border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                  >
-                    Cancel
-                  </button>
-                  <button
-                    type="submit"
-                    disabled={busy}
-                    className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
-                  >
-                    {busy ? 'Streaming...' : 'Start Staging'}
-                  </button>
-                </div>
+                <button
+                  type="submit"
+                  disabled={busy}
+                  className="px-4 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50 whitespace-nowrap"
+                >
+                  {busy ? 'Streaming...' : 'Start Staging'}
+                </button>
               </div>
             </form>
           </motion.div>

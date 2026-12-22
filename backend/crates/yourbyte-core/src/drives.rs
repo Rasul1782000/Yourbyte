@@ -121,7 +121,7 @@ pub fn detect_host_drives() -> Vec<ConnectedDrive> {
                     DriveKind::Ssd => (5200, 4100, "NVMe PCIe 4.0".to_string()),
                     DriveKind::Hdd => (205, 185, "SATA III 6Gb/s".to_string()),
                     DriveKind::UsbFlash => (340, 260, "USB 3.2 Gen 1".to_string()),
-                    DriveKind::Virtual => (6200, 4600, "WinFsp / FUSE3".to_string()),
+                    DriveKind::Virtual => (6200, 4600, "WinFsp VFS".to_string()),
                 };
 
                 found.push(ConnectedDrive {

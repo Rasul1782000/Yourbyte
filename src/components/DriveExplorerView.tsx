@@ -39,9 +39,8 @@ interface DriveExplorerViewProps {
   onSelectDrive: (driveId: string | null) => void;
   activeMountRoot: string;
   browserDownloadPath: string;
-  osMode: 'windows' | 'unix';
-  onOpenStageModal: () => void;
-  onDropFiles: (files: FileList) => Promise<void>;
+  onOpenStageModal: (driveId?: string) => void;
+  onDropFiles: (files: FileList, driveId?: string) => Promise<void>;
   onDeleteFile: (vpath: string) => Promise<void>;
   onMoveFile: (fromPath: string, toPath: string) => Promise<string | null>;
   onRescanDrives: () => Promise<void>;
@@ -82,7 +81,6 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
   onSelectDrive,
   activeMountRoot,
   browserDownloadPath,
-  osMode,
   onOpenStageModal,
   onDropFiles,
   onDeleteFile,
@@ -258,6 +256,8 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
         onDetachDrive={onDetachDrive}
         onBenchmarkDrive={onBenchmarkDrive}
         onSyncToDrive={onSyncToDrive}
+        onDropFilesToDrive={(files, driveId) => onDropFiles(files, driveId)}
+        onStageToDrive={(driveId) => onOpenStageModal(driveId)}
       />
 
       {/* Equal-Height Aligned Virtual Folder Jump Cards */}
@@ -454,7 +454,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
               </p>
               <button
                 type="button"
-                onClick={onOpenStageModal}
+                onClick={() => onOpenStageModal(selectedDriveId ?? undefined)}
                 className="mt-4 px-4 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700 whitespace-nowrap"
               >
                 Stage First Download
@@ -599,9 +599,7 @@ export const DriveExplorerView: React.FC<DriveExplorerViewProps> = ({
                       {selectedFile.name}
                     </h3>
                     <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate mt-0.5">
-                      {osMode === 'windows'
-                        ? `Y:${selectedFile.path.replace(/\//g, '\\')}`
-                        : `${activeMountRoot}${selectedFile.path}`}
+                      {`Y:${selectedFile.path.replace(/\//g, '\\')}`}
                     </p>
                   </div>
                 </div>

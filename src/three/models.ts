@@ -1,11 +1,17 @@
 import * as THREE from 'three';
 import type { ConnectedDrive } from '../types/yourbyte';
-import { createDriveOledTexture, type VaultMaterialLibrary } from './materials';
+import {
+  createDriveOledTexture,
+  updateDriveOledTexture,
+  type VaultMaterialLibrary,
+} from './materials';
 
 export interface DriveNodeAnimationRef {
   drive: ConnectedDrive;
   position: THREE.Vector3;
   expandGroup: THREE.Group;
+  oledTex: THREE.CanvasTexture;
+  lastOledSig: string;
   ramOuterRing?: THREE.Mesh;
   ramInnerRing?: THREE.Mesh;
   ramCore?: THREE.Mesh;
@@ -29,6 +35,7 @@ export interface VaultSceneObjects {
   packetMesh: THREE.InstancedMesh;
   packetCount: number;
   hitProxies: THREE.Mesh[];
+  updateTelemetry: (nextDrives: ConnectedDrive[], nextSelectedDriveId: string | null) => void;
   dispose: () => void;
 }
 
@@ -65,6 +72,10 @@ function createRoundedPlinthGeometry(
   return geo;
 }
 
+function oledSignature(drive: ConnectedDrive, selected: boolean): string {
+  return `${selected ? 1 : 0}:${drive.activeProgressPct}:${drive.usedBytes}:${drive.readSpeedMbps}:${drive.writeSpeedMbps}:${drive.status}`;
+}
+
 function mountOledScreen(
   parent: THREE.Group,
   drive: ConnectedDrive,
@@ -74,7 +85,7 @@ function mountOledScreen(
   localDisposables: Array<{ dispose: () => void }>,
   zOffset: number,
   yOffset: number,
-) {
+): THREE.CanvasTexture {
   const tex = createDriveOledTexture(drive, selected, maxAnisotropy);
   const screenGeo = new THREE.PlaneGeometry(2.05, 1.02);
   const screenMat = new THREE.MeshBasicMaterial({ map: tex });
@@ -85,6 +96,7 @@ function mountOledScreen(
   screen.position.set(0, yOffset, zOffset);
   screen.rotation.x = -0.38;
   parent.add(screen);
+  return tex;
 }
 
 export function buildVaultSceneObjects(
@@ -151,10 +163,24 @@ export function buildVaultSceneObjects(
     const expandGroup = new THREE.Group();
     group.add(expandGroup);
 
+    const isUsb = drive.driveType === 'USB_FLASH';
+    const oledTex = mountOledScreen(
+      group,
+      drive,
+      selected,
+      maxAnisotropy,
+      geometries,
+      localDisposables,
+      drive.driveType === 'VIRTUAL' ? 1.32 : 1.28,
+      drive.driveType === 'VIRTUAL' ? 0.65 : isUsb ? 0.62 : 0.62,
+    );
+
     const nodeRef: DriveNodeAnimationRef = {
       drive,
       position: pos.clone(),
       expandGroup,
+      oledTex,
+      lastOledSig: oledSignature(drive, selected),
     };
 
     if (drive.driveType === 'VIRTUAL') {
@@ -194,7 +220,6 @@ export function buildVaultSceneObjects(
       nodeRef.ramOuterRing = ramOuterRing;
       nodeRef.ramInnerRing = ramInnerRing;
       nodeRef.ramCore = ramCore;
-      mountOledScreen(group, drive, selected, maxAnisotropy, geometries, localDisposables, 1.32, 0.65);
     } else if (drive.driveType === 'SSD') {
       // Dual-Heatpipe NVMe / SATA SSD Module
       const sledGeo = new THREE.BoxGeometry(2.15, 0.15, 0.72);
@@ -240,7 +265,6 @@ export function buildVaultSceneObjects(
       }
 
       nodeRef.nvmeBlocks = nvmeBlocks;
-      mountOledScreen(group, drive, selected, maxAnisotropy, geometries, localDisposables, 1.28, 0.62);
     } else if (drive.driveType === 'HDD') {
       // 3.5" Spinning Magnetic Platter HDD + Actuator Arm
       const bayGeo = new THREE.BoxGeometry(2.15, 0.26, 1.95);
@@ -283,7 +307,6 @@ export function buildVaultSceneObjects(
 
       nodeRef.hddPlatter = platter;
       nodeRef.hddArm = armPivot;
-      mountOledScreen(group, drive, selected, maxAnisotropy, geometries, localDisposables, 1.28, 0.62);
     } else {
       // USB Flash Drive Hardware Module
       const plugGeo = new THREE.BoxGeometry(0.56, 0.22, 0.64);
@@ -312,7 +335,6 @@ export function buildVaultSceneObjects(
       expandGroup.add(beacon);
 
       nodeRef.usbBeacon = beacon;
-      mountOledScreen(group, drive, selected, maxAnisotropy, geometries, localDisposables, 1.28, 0.62);
     }
 
     // Layer-1 Invisible Hit Proxy
@@ -385,7 +407,28 @@ export function buildVaultSceneObjects(
     packetMesh,
     packetCount,
     hitProxies,
+    updateTelemetry: (nextDrives: ConnectedDrive[], nextSelectedDriveId: string | null) => {
+      const byId = new Map(nextDrives.map((d) => [d.id, d]));
+      for (const node of driveNodes) {
+        const nextDrive = byId.get(node.drive.id);
+        if (!nextDrive) continue;
+        node.drive = nextDrive;
+        const isSelected = nextDrive.id === nextSelectedDriveId;
+        const nextSig = oledSignature(nextDrive, isSelected);
+        if (nextSig !== node.lastOledSig) {
+          node.lastOledSig = nextSig;
+          updateDriveOledTexture(node.oledTex, nextDrive, isSelected);
+        }
+      }
+      for (const conduit of conduits) {
+        const nextDrive = byId.get(conduit.driveId);
+        if (nextDrive) {
+          conduit.speedScale = Math.max(0.2, Math.min(1.6, nextDrive.writeSpeedMbps / 2200));
+        }
+      }
+    },
     dispose: () => {
+      packetMesh.dispose();
       geometries.forEach((g) => g.dispose());
       localDisposables.forEach((d) => d.dispose());
     },

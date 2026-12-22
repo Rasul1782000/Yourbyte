@@ -2,18 +2,14 @@ import React from 'react';
 import { motion } from 'motion/react';
 import type { VaultStateResponse } from '../types/yourbyte';
 import { formatBytes } from '../types/yourbyte';
-import type { OsMountMode } from './SidebarNav';
-
 interface TelemetryStripProps {
   state: VaultStateResponse;
   activeMountRoot: string;
-  osMode: OsMountMode;
 }
 
 export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
   state,
   activeMountRoot,
-  osMode,
 }) => {
   const ramPct = Math.min(
     100,
@@ -45,7 +41,7 @@ export const TelemetryStrip: React.FC<TelemetryStripProps> = ({
     {
       label: 'Virtual Drive Volume',
       value: activeMountRoot,
-      sub: osMode === 'windows' ? 'Your Byte · WinFsp Driver' : 'Your Byte · FUSE3 Daemon',
+      sub: 'Your Byte · WinFsp Driver',
       subClass: 'text-slate-500 dark:text-slate-400',
     },
   ];

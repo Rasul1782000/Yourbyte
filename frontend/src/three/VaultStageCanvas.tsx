@@ -79,6 +79,9 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     onSelectDriveRef.current = onSelectDrive;
   }, [onSelectDrive]);
 
+  const drivesRef = useRef(drives);
+  const selectedDriveIdRef = useRef(selectedDriveId);
+
   const liveRef = useRef({
     ramUtilizationPct,
     ramWriteMbps,
@@ -90,10 +93,11 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
   });
 
   useEffect(() => {
+    drivesRef.current = drives;
     liveRef.current.ramUtilizationPct = ramUtilizationPct;
     liveRef.current.ramWriteMbps = ramWriteMbps;
     liveRef.current.activeTransfers = activeTransfers;
-  }, [ramUtilizationPct, ramWriteMbps, activeTransfers]);
+  }, [drives, ramUtilizationPct, ramWriteMbps, activeTransfers]);
 
   useEffect(() => {
     liveRef.current.explodedTarget = explodedAmount;
@@ -104,6 +108,7 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
   }, [streaming]);
 
   useEffect(() => {
+    selectedDriveIdRef.current = selectedDriveId;
     liveRef.current.selectedDriveId = selectedDriveId;
     liveRef.current.cameraTransitionActive = true;
   }, [selectedDriveId]);
@@ -113,10 +118,10 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
       drives
         .map(
           (d) =>
-            `${d.id}:${d.deviceId}:${d.readSpeedMbps}:${d.writeSpeedMbps}:${d.activeProgressPct}:${d.usedBytes}`,
+            `${d.id}:${d.deviceId}:${d.driveType}:${d.vendor}:${d.model}:${d.capacityBytes}`,
         )
-        .join('|') + `::sel=${selectedDriveId ?? 'none'}`,
-    [drives, selectedDriveId],
+        .join('|'),
+    [drives],
   );
 
   useEffect(() => {
@@ -211,8 +216,18 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
     const pointerNdc = new THREE.Vector2();
+    let pointerDownX = 0;
+    let pointerDownY = 0;
 
     const onPointerDown = (ev: PointerEvent) => {
+      pointerDownX = ev.clientX;
+      pointerDownY = ev.clientY;
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (Math.hypot(ev.clientX - pointerDownX, ev.clientY - pointerDownY) >= 6) {
+        return;
+      }
       const ctx = threeRef.current;
       if (!ctx) return;
       const rect = renderer.domElement.getBoundingClientRect();
@@ -230,6 +245,7 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -243,7 +259,8 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     resizeObserver.observe(mountEl);
 
     let disposed = false;
-    let frameId = 0;
+    let rafId = 0;
+    let timeoutId = 0;
     let explodedCurrent = 0;
     let simTime = 0;
     let lastTimeMs = performance.now();
@@ -251,7 +268,7 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 80);
+        timeoutId = window.setTimeout(cb, 80);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -263,13 +280,13 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
+          timeoutId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          timeoutId = window.setTimeout(cb, 80);
         }
       };
-      frameId = window.setTimeout(poll, 5);
+      timeoutId = window.setTimeout(poll, 5);
     }
 
     function tick() {
@@ -371,17 +388,18 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
       renderer.render(scene, camera);
 
       if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      else rafId = requestAnimationFrame(tick);
     }
 
     tick();
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      cancelAnimationFrame(rafId);
+      clearTimeout(timeoutId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
@@ -398,12 +416,23 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     if (!ctx) return;
 
     const prevObjs = ctx.objs;
-    const nextObjs = buildVaultSceneObjects(ctx.mats, drives, selectedDriveId, ctx.maxAniso);
+    const nextObjs = buildVaultSceneObjects(
+      ctx.mats,
+      drivesRef.current,
+      selectedDriveIdRef.current,
+      ctx.maxAniso,
+    );
     ctx.scene.remove(prevObjs.root);
     prevObjs.dispose();
     ctx.scene.add(nextObjs.root);
     ctx.objs = nextObjs;
-  }, [topologySignature, drives, selectedDriveId]);
+  }, [topologySignature]);
+
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    ctx.objs.updateTelemetry(drives, selectedDriveId);
+  }, [drives, selectedDriveId]);
 
   const activeDrive = useMemo(
     () => drives.find((d) => d.id === selectedDriveId) ?? null,

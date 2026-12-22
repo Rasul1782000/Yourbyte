@@ -290,7 +290,7 @@ impl DaemonState {
             vendor: "Your Byte Engine".into(),
             model: "RAM + zstd NVMe Virtual Drive".into(),
             drive_type: DriveKind::Virtual,
-            interface_bus: "WinFsp / FUSE3 + RAM Ring Buffer".into(),
+            interface_bus: "WinFsp + RAM Ring Buffer".into(),
             mount_path: self.vfs.config.mount_point.clone(),
             capacity_bytes: virtual_cap,
             used_bytes: stats.compressed_bytes,

@@ -33,7 +33,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           </span>
           <span className="text-slate-400">/</span>
           <span className="font-mono font-medium text-slate-900 dark:text-slate-100 truncate">
-            {breadcrumbLabel.startsWith('Pipeline') ? '3-Tier Engine' : breadcrumbLabel}
+            {breadcrumbLabel.startsWith('Pipeline') ? 'Storage Telemetry' : breadcrumbLabel}
           </span>
         </div>
       </div>

@@ -4,7 +4,6 @@ import {
   Check,
   Copy,
   Download,
-  Gauge,
   Search,
   Trash2,
 } from 'lucide-react';
@@ -83,7 +82,7 @@ const FALLBACK_DRIVES: ConnectedDrive[] = [
     vendor: 'Your Byte Engine',
     model: 'RAM + zstd NVMe Virtual Drive',
     driveType: 'VIRTUAL',
-    interfaceBus: 'WinFsp / FUSE3 + RAM Ring Buffer',
+    interfaceBus: 'WinFsp + RAM Ring Buffer',
     mountPath: 'Y:\\',
     capacityBytes: 64 * 1024 ** 3,
     usedBytes: 3_410_200_120,
@@ -152,7 +151,6 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
   const [folderFilter, setFolderFilter] = useState<string>('All');
   const [query, setQuery] = useState('');
   const [copied, setCopied] = useState(false);
-  const [benchmarkNote, setBenchmarkNote] = useState<string | null>(null);
   const [selectedDriveId, setSelectedDriveId] = useState<string | null>(null);
 
   const loadState = useCallback(async () => {
@@ -246,17 +244,6 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
     }
   };
 
-  const runBenchmark = async () => {
-    const res = await fetch('/api/vault/benchmark', { method: 'POST' }).catch(() => null);
-    if (res?.ok) {
-      const data = await res.json();
-      setState(data.state);
-      setBenchmarkNote(
-        `4 MiB burst completed in ${data.benchmark.elapsedMs} ms (${data.benchmark.measuredMbps} MB/s).`,
-      );
-    }
-  };
-
   const deleteFile = async (vpath: string) => {
     const res = await fetch(`/api/vault/file?path=${encodeURIComponent(vpath)}`, {
       method: 'DELETE',
@@ -322,7 +309,7 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
       <div className="flex-1 min-w-0 flex flex-col">
         <header className="h-14 px-6 bg-white border-b border-slate-200 flex items-center justify-between gap-8">
           <div className="text-sm font-mono font-medium text-slate-900">
-            {activeRoute === '/' ? 'Virtual Drive / Y:\\' : 'Pipeline & Cache / 3-Tier Engine'}
+            {activeRoute === '/' ? 'Virtual Drive / Y:\\' : 'Pipeline & Cache / Connected Devices'}
           </div>
           <button
             type="button"
@@ -404,30 +391,6 @@ export default function YourByteWorkspace({ activeRoute = '/' }: Props) {
                 ))}
               </section>
             </>
-          )}
-
-          {activeRoute === '/pipeline' && (
-            <section className="bg-white border border-slate-200 rounded-lg p-5 space-y-4">
-              <div className="flex items-center justify-between gap-4">
-                <div>
-                  <h2 className="text-base font-semibold">Pipeline Telemetry &amp; Burst Benchmark</h2>
-                  <p className="text-xs text-slate-500">
-                    Measures SHA-256 hashing and block compression throughput directly in the engine.
-                  </p>
-                </div>
-                <button
-                  type="button"
-                  onClick={runBenchmark}
-                  className="inline-flex items-center gap-2 px-3.5 py-2 text-xs font-medium rounded-md bg-blue-600 text-white hover:bg-blue-700"
-                >
-                  <Gauge className="w-3.5 h-3.5" />
-                  Run Burst Benchmark
-                </button>
-              </div>
-              {benchmarkNote && (
-                <p className="text-xs font-mono text-emerald-700">{benchmarkNote}</p>
-              )}
-            </section>
           )}
 
           {activeRoute === '/' && (

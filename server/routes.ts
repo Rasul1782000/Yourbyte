@@ -1,4 +1,5 @@
 import express from 'express';
+import type { DriveType } from './drives.ts';
 import {
   addRoutingRule,
   connectNewDrive,
@@ -43,7 +44,7 @@ apiRouter.post('/drives/attach', (req, res) => {
   const result = connectNewDrive({
     vendor: String(vendor ?? ''),
     model: String(model ?? ''),
-    driveType,
+    driveType: String(driveType ?? '') as DriveType,
     capacityGb: Number(capacityGb) || 512,
     mountPath: mountPath ? String(mountPath) : undefined,
   });

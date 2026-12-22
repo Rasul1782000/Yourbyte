@@ -81,6 +81,9 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     onSelectDriveRef.current = onSelectDrive;
   }, [onSelectDrive]);
 
+  const drivesRef = useRef(drives);
+  const selectedDriveIdRef = useRef(selectedDriveId);
+
   const liveRef = useRef({
     ramUtilizationPct,
     ramWriteMbps,
@@ -92,10 +95,11 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
   });
 
   useEffect(() => {
+    drivesRef.current = drives;
     liveRef.current.ramUtilizationPct = ramUtilizationPct;
     liveRef.current.ramWriteMbps = ramWriteMbps;
     liveRef.current.activeTransfers = activeTransfers;
-  }, [ramUtilizationPct, ramWriteMbps, activeTransfers]);
+  }, [drives, ramUtilizationPct, ramWriteMbps, activeTransfers]);
 
   useEffect(() => {
     liveRef.current.explodedTarget = explodedAmount;
@@ -106,21 +110,21 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
   }, [streaming]);
 
   useEffect(() => {
+    selectedDriveIdRef.current = selectedDriveId;
     liveRef.current.selectedDriveId = selectedDriveId;
     liveRef.current.cameraTransitionActive = true;
   }, [selectedDriveId]);
 
-  // Signature for when OLED textures or drive topology should refresh
+  // Structural signature: rebuild 3D geometry only when drives are added, removed, or renamed
   const topologySignature = useMemo(
     () =>
       drives
         .map(
           (d) =>
-            `${d.id}:${d.deviceId}:${d.readSpeedMbps}:${d.writeSpeedMbps}:${d.activeProgressPct}:${d.usedBytes}`,
+            `${d.id}:${d.deviceId}:${d.driveType}:${d.vendor}:${d.model}:${d.capacityBytes}`,
         )
-        .join('|') +
-      `::sel=${selectedDriveId ?? 'none'}`,
-    [drives, selectedDriveId],
+        .join('|'),
+    [drives],
   );
 
   // Initial WebGLRenderer setup (mounted once)
@@ -216,8 +220,18 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     const raycaster = new THREE.Raycaster();
     raycaster.layers.set(1);
     const pointerNdc = new THREE.Vector2();
+    let pointerDownX = 0;
+    let pointerDownY = 0;
 
     const onPointerDown = (ev: PointerEvent) => {
+      pointerDownX = ev.clientX;
+      pointerDownY = ev.clientY;
+    };
+
+    const onPointerUp = (ev: PointerEvent) => {
+      if (Math.hypot(ev.clientX - pointerDownX, ev.clientY - pointerDownY) >= 6) {
+        return;
+      }
       const ctx = threeRef.current;
       if (!ctx) return;
       const rect = renderer.domElement.getBoundingClientRect();
@@ -235,6 +249,7 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
       }
     };
     renderer.domElement.addEventListener('pointerdown', onPointerDown);
+    renderer.domElement.addEventListener('pointerup', onPointerUp);
 
     const resizeObserver = new ResizeObserver((entries) => {
       for (const entry of entries) {
@@ -248,7 +263,8 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     resizeObserver.observe(mountEl);
 
     let disposed = false;
-    let frameId = 0;
+    let rafId = 0;
+    let timeoutId = 0;
     let explodedCurrent = 0;
     let simTime = 0;
     let lastTimeMs = performance.now();
@@ -256,7 +272,7 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     function afterDraw(cb: () => void) {
       const gl = renderer.getContext() as WebGL2RenderingContext;
       if (!gl || typeof gl.fenceSync !== 'function') {
-        frameId = window.setTimeout(cb, 80);
+        timeoutId = window.setTimeout(cb, 80);
         return;
       }
       const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
@@ -268,13 +284,13 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
         }
         const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
         if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
+          timeoutId = window.setTimeout(poll, 5);
         } else {
           if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
+          timeoutId = window.setTimeout(cb, 80);
         }
       };
-      frameId = window.setTimeout(poll, 5);
+      timeoutId = window.setTimeout(poll, 5);
     }
 
     function tick() {
@@ -378,17 +394,18 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
       renderer.render(scene, camera);
 
       if (isSoftwareGl) afterDraw(tick);
-      else frameId = requestAnimationFrame(tick);
+      else rafId = requestAnimationFrame(tick);
     }
 
     tick();
 
     return () => {
       disposed = true;
-      cancelAnimationFrame(frameId);
-      clearTimeout(frameId);
+      cancelAnimationFrame(rafId);
+      clearTimeout(timeoutId);
       resizeObserver.disconnect();
       renderer.domElement.removeEventListener('pointerdown', onPointerDown);
+      renderer.domElement.removeEventListener('pointerup', onPointerUp);
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
       renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       controls.dispose();
@@ -400,18 +417,30 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
     };
   }, []);
 
-  // Hot-swap connected drives topology + OLED textures cleanly when drives/selection change
+  // Rebuild 3D drive geometry only when structural drive list changes
   useEffect(() => {
     const ctx = threeRef.current;
     if (!ctx) return;
 
     const prevObjs = ctx.objs;
-    const nextObjs = buildVaultSceneObjects(ctx.mats, drives, selectedDriveId, ctx.maxAniso);
+    const nextObjs = buildVaultSceneObjects(
+      ctx.mats,
+      drivesRef.current,
+      selectedDriveIdRef.current,
+      ctx.maxAniso,
+    );
     ctx.scene.remove(prevObjs.root);
     prevObjs.dispose();
     ctx.scene.add(nextObjs.root);
     ctx.objs = nextObjs;
-  }, [topologySignature, drives, selectedDriveId]);
+  }, [topologySignature]);
+
+  // Update OLED telemetry, active transfer progress, and selection highlight in-place
+  useEffect(() => {
+    const ctx = threeRef.current;
+    if (!ctx) return;
+    ctx.objs.updateTelemetry(drives, selectedDriveId);
+  }, [drives, selectedDriveId]);
 
   const activeDrive = useMemo(
     () => drives.find((d) => d.id === selectedDriveId) ?? null,
@@ -469,13 +498,35 @@ export const VaultStageCanvas: React.FC<VaultStageCanvasProps> = ({
             </div>
             <div>
               <dt className="text-slate-500">Activity</dt>
-              <dd className="text-amber-300">
+              <dd className={activeDrive.activeProgressPct > 0 ? 'text-sky-300 font-semibold' : 'text-amber-300'}>
                 {activeDrive.activeProgressPct > 0
-                  ? `${activeDrive.activeProgressPct}% syncing`
+                  ? `${activeDrive.activeProgressPct}% · ${activeDrive.activeStage ?? 'Active'}`
                   : activeDrive.status}
               </dd>
             </div>
           </dl>
+          {activeDrive.activeProgressPct > 0 && (
+            <div className="mt-2.5 pt-2 border-t border-slate-700/80 space-y-1.5 text-[10px] font-mono tabular-nums">
+              <div className="flex justify-between text-sky-300">
+                <span>{(activeDrive.activeSpeedMbps ?? activeDrive.writeSpeedMbps).toLocaleString()} MB/s live</span>
+                <span className="text-emerald-400">
+                  {(activeDrive.activeAccuracyPct ?? 99.8).toFixed(2)}% SHA-256
+                </span>
+              </div>
+              <div className="h-1.5 w-full bg-slate-800 rounded overflow-hidden">
+                <div
+                  className="relative h-full bg-sky-500 overflow-hidden transition-all duration-300"
+                  style={{ width: `${activeDrive.activeProgressPct}%` }}
+                >
+                  <div className="absolute inset-0 yb-transfer-shimmer" />
+                </div>
+              </div>
+              <div className="flex justify-between text-slate-400">
+                <span>Chunks {activeDrive.activeChunksVerified ?? 1}/{activeDrive.activeChunksTotal ?? 1}</span>
+                <span>ETA {activeDrive.activeEtaSeconds ?? 0}s</span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 

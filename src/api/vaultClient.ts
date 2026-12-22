@@ -1,9 +1,7 @@
 import type {
   ConnectedDrive,
   DriveType,
-  EngineSettings,
   FilePreviewResponse,
-  SyncTargetConfig,
   VaultStateResponse,
   VirtualFileEntry,
 } from '../types/yourbyte';
@@ -19,14 +17,6 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
 export async function fetchVaultState(): Promise<VaultStateResponse> {
   const res = await fetch('/api/vault/state');
   return parseJsonOrThrow<VaultStateResponse>(res);
-}
-
-export async function fetchConnectedDrives(): Promise<{
-  drives: ConnectedDrive[];
-  state: VaultStateResponse;
-}> {
-  const res = await fetch('/api/drives');
-  return parseJsonOrThrow(res);
 }
 
 export async function rescanConnectedDrives(): Promise<{
@@ -131,52 +121,11 @@ export function getVerifiedDownloadUrl(vpath: string): string {
   return `/api/vault/download?path=${encodeURIComponent(vpath)}`;
 }
 
-export async function addRoutingRule(
-  extension: string,
-  targetFolder: string,
-): Promise<{ state: VaultStateResponse }> {
-  const res = await fetch('/api/vault/rules', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ extension, targetFolder }),
-  });
-  return parseJsonOrThrow(res);
-}
-
-export async function deleteRoutingRule(id: string): Promise<{ state: VaultStateResponse }> {
-  const res = await fetch(`/api/vault/rules?id=${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
-  return parseJsonOrThrow(res);
-}
-
-export async function saveEngineSettings(
-  settings: EngineSettings,
-): Promise<{ state: VaultStateResponse }> {
-  const res = await fetch('/api/vault/settings', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(settings),
-  });
-  return parseJsonOrThrow(res);
-}
-
 export async function runBurstBenchmark(): Promise<{
   benchmark: { elapsedMs: number; measuredMbps: number; compressedBytes: number; digest: string };
   state: VaultStateResponse;
 }> {
   const res = await fetch('/api/vault/benchmark', { method: 'POST' });
-  return parseJsonOrThrow(res);
-}
-
-export async function saveSyncConfig(
-  cfg: SyncTargetConfig,
-): Promise<{ state: VaultStateResponse }> {
-  const res = await fetch('/api/vault/sync-config', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(cfg),
-  });
   return parseJsonOrThrow(res);
 }
 
